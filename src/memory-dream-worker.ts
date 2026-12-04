@@ -85,9 +85,12 @@ export default function memoryDreamWorker(pi: ExtensionAPI): void {
     if (finalized || !claim) return;
     finalized = true;
     try {
+      let completion: Record<string, unknown> = {};
       if ("sessions" in claim) await finishMemoryDream(config.handle, claim, { success });
-      else await finishGlobalMemoryDream(config.handle, claim, { success });
-      await status(success ? "completed" : "failed", { ...("sessions" in claim ? { sessions: claim.sessions } : {}), ...(error ? { error } : {}) });
+      // Global completion time and fingerprint go into the run record, which file synchronization may share
+      // with other hosts whose device-local schedule state cannot see this pass.
+      else completion = (await finishGlobalMemoryDream(config.handle, claim, { success })) ?? {};
+      await status(success ? "completed" : "failed", { ...("sessions" in claim ? { sessions: claim.sessions } : {}), ...completion, ...(error ? { error } : {}) });
     } catch (failure) {
       await status("failed", { error: `Memory dream schedule acknowledgment failed: ${String(failure)}. Pending work remains; completed writes are retained.` });
       throw failure;
@@ -107,7 +110,7 @@ export default function memoryDreamWorker(pi: ExtensionAPI): void {
         throw new Error("Memory dream worker did not load the selected foreground model; fallback is not allowed");
       }
       if (global) {
-        claim = await claimGlobalMemoryDream(config.handle, { ownerId: randomUUID() });
+        claim = await claimGlobalMemoryDream(config.handle, { ownerId: randomUUID(), runDirectory: config.runDirectory });
         if (claim) accessSummary = await describeMemoryAccess(config.handle, "Global memory");
       } else {
         // claimMemoryDream checks active store-merge leases atomically under the same store lock.

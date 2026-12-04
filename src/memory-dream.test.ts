@@ -285,6 +285,9 @@ test("real isolated global pass runs outside any project, refuses project memory
   assert.equal(state.claim, null);
   assert.equal(typeof state.lastCompletedAt, "number");
   assert.match(state.lastFingerprint, /^[a-f0-9]{64}$/);
+  // The run record carries the completion so a synchronized host can see this pass.
+  assert.equal(status.completedAt, state.lastCompletedAt);
+  assert.equal(status.fingerprint, state.lastFingerprint);
 });
 
 test("an active project dream lease suppresses extra supervisors before creating run artifacts", async (ctx) => {
