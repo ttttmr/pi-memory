@@ -69,6 +69,7 @@ async function historyFixture(t: TestContext) {
   const tools = new Map<string, ToolDefinition>();
   registerMemoryHistoryTools({ registerTool: (tool: ToolDefinition) => tools.set(tool.name, tool) } as unknown as ExtensionAPI);
   assert.deepEqual([...tools.keys()], historyTools);
+  for (const tool of tools.values()) assert.ok(tool.renderCall && tool.renderResult, `${tool.name} has compact TUI renderers`);
   async function call<T>(name: typeof historyTools[number], args: Record<string, unknown>): Promise<T> {
     const tool = tools.get(name)!;
     assert.ok(Value.Check(tool.parameters, args));

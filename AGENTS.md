@@ -47,6 +47,7 @@ Markdown 正文自由组织，Agent 自主写入和维护索引。程序不自�
 | 独立 dreaming 启动、期限与运行记录 | `src/memory-dream.ts` 及其就近测试 |
 | dreaming worker 维护提示与完成确认 | `src/memory-dream-worker.ts` |
 | 机制触发的同仓库旧库合并调度、零模型快路径、归档收尾与专属合并 worker | `src/memory-merge.ts`、`src/memory-merge-worker.ts` 及其就近测试 |
+| 五个记忆工具的 TUI 调用与结果渲染（只解析返回给模型的 JSON 文本，不写 details） | `src/memory-tool-render.ts` 及其就近测试 |
 | 前台会话历史工具与只读来源提供器（不是 worker 接口） | `src/memory-history.ts`、`src/memory-sources.ts` 及其就近测试 |
 | 项目级用户消息去重、待处理批次与运行租约 | `src/memory-schedule.ts` 及其就近测试 |
 | 用户消息观察的排队提交与锁释放后补记 | `src/memory-observations.ts` 及其就近测试 |
@@ -93,7 +94,7 @@ npm pack --dry-run
 - 前台 `memory_read` 第一页成功读取已有笔记时，在本作用域 `.access.json` 记录读取次数和时间；续页、缺失笔记、自动注入和 worker 读取不计。统计使用独立的 `<目录>.access.lock`，锁被占用就跳过，失败不影响读取，不为统计建库，损坏不重置，最多 2000 条并淘汰最久未读。统计只作为 dreaming 提示中的线索，不能单凭读得少归档，也不触发或跳过整理。
 - 不设自定义 32 次模型请求、64 次工具调用或每回复 64k 上限，沿用正常 Pi 与所选模型默认值。唯一任务期限为从启动起 30 分钟，Agent 获知期限，supervisor 到时终止并在短暂清理宽限后强制杀死进程组与已捕获的后代进程，包括普通 detached bash 工具。后代清理是尽力而为，不是进程容器，不能承诺终止已脱离进程或外部工作。前台退出、reload、输入与会话切换不取消已启动运行；活跃 worker 可在 Pi 退出后完成，但没有永久守护进程，未触发工作等待下次前台时机。
 - 每次运行在项目 `.dream-runs/<run>/` 保存 `status.json`、`events.jsonl`、`supervisor.log` 和通过 `--session-dir` 放在 `sessions/` 的 worker 自身会话，不放进普通来源根目录。这些是私有运行记录，可能含原始敏感工具文本，不是来源副本索引或知识正文。文档必须说明额外模型费用、完整工具权限、原始历史暴露与前台退出后继续运行，不得称为离线或沙箱。
-- coding-agent 和 TypeBox 是宿主 peerDependencies，不放进运行时 dependencies 或打包成另一份 Pi。
+- coding-agent、pi-tui 和 TypeBox 是宿主 peerDependencies，不放进运行时 dependencies 或打包成另一份 Pi。
 
 更细的算法和边界以[设计说明](docs/design.md)与实现为准，不在多处维护完整工具 schema。
 

@@ -16,6 +16,10 @@ import { recordMemoryNoteRead } from "./memory-access.ts";
 import { isGlobalMemoryDreamDue } from "./memory-global-schedule.ts";
 import { registerMemoryHistoryTools } from "./memory-history.ts";
 import { memoryToolResult } from "./memory-tool-result.ts";
+import {
+  renderMemoryReadCall, renderMemoryReadResult, renderMemorySearchCall, renderMemorySearchResult,
+  renderMemoryWriteCall, renderMemoryWriteResult,
+} from "./memory-tool-render.ts";
 import type { MemoryDreamNotification } from "./memory-dream-notifications.ts";
 import { runMemoryDream, type MemoryDreamOptions } from "./memory-dream.ts";
 import { isMemoryMergeDue, prepareMemoryMerge, runMemoryMerge, type MemoryMergeOptions } from "./memory-merge.ts";
@@ -152,6 +156,8 @@ export default function piMemoryExtension(
     async execute(_id, params, signal, _onUpdate, ctx) {
       return searchNotes(params, signal, accessFor(ctx));
     },
+    renderCall: renderMemorySearchCall,
+    renderResult: renderMemorySearchResult,
   };
   const readTool: ToolDefinition<typeof readSchema> = {
     name: "memory_read", label: "Read Pi memory",
@@ -160,6 +166,8 @@ export default function piMemoryExtension(
     async execute(_id, params, signal, _onUpdate, ctx) {
       return readNote(params, signal, accessFor(ctx));
     },
+    renderCall: renderMemoryReadCall,
+    renderResult: renderMemoryReadResult,
   };
   const mutateNote = async (params: Static<typeof writeSchema>, signal: AbortSignal | undefined, access: MemoryToolAccess) => {
     const handle = await access.handleFor(params.scope ?? "project");
@@ -186,6 +194,8 @@ export default function piMemoryExtension(
     async execute(_id, params, signal, _onUpdate, ctx) {
       return mutateNote(params, signal, accessFor(ctx));
     },
+    renderCall: renderMemoryWriteCall,
+    renderResult: renderMemoryWriteResult,
   };
   pi.registerTool(searchTool);
   pi.registerTool(readTool);

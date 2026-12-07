@@ -5,6 +5,10 @@ import { readMemoryScheduleSessionIds } from "./memory-schedule.ts";
 import { createMemorySourceProvider } from "./memory-sources.ts";
 import { defaultLocalMemoryMapPath, resolveMemoryProjectHandle } from "./memory-store.ts";
 import { memoryToolResult } from "./memory-tool-result.ts";
+import {
+  renderMemoryHistoryReadCall, renderMemoryHistoryReadResult,
+  renderMemoryHistorySearchCall, renderMemoryHistorySearchResult,
+} from "./memory-tool-render.ts";
 
 const historySearchSchema = Type.Object({
   query: Type.String({ maxLength: 4096 }),
@@ -51,6 +55,8 @@ export function registerMemoryHistoryTools(pi: ExtensionAPI): void {
       const provider = await historyProviderFor(ctx, signal);
       return memoryToolResult(await provider.search(query, options, signal));
     },
+    renderCall: renderMemoryHistorySearchCall,
+    renderResult: renderMemoryHistorySearchResult,
   });
   pi.registerTool({
     name: "memory_history_read", label: "Read Pi session history",
@@ -60,5 +66,7 @@ export function registerMemoryHistoryTools(pi: ExtensionAPI): void {
       const provider = await historyProviderFor(ctx, signal);
       return memoryToolResult(await provider.read(id, { startCharacter }, signal));
     },
+    renderCall: renderMemoryHistoryReadCall,
+    renderResult: renderMemoryHistoryReadResult,
   });
 }

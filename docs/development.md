@@ -13,7 +13,7 @@ npm ci --ignore-scripts
 npm run check
 ```
 
-`npm ci` installs development dependencies from the lockfile while skipping dependency installation scripts. coding-agent and TypeBox are host-provided peerDependencies, with specific development versions in devDependencies. Do not bundle them into another runtime host.
+`npm ci` installs development dependencies from the lockfile while skipping dependency installation scripts. coding-agent, pi-tui, and TypeBox are host-provided peerDependencies, with specific development versions in devDependencies. Do not bundle them into another runtime host.
 
 ```bash
 # Type-check without emitting JavaScript

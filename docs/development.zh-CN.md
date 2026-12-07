@@ -13,7 +13,7 @@ npm ci --ignore-scripts
 npm run check
 ```
 
-`npm ci` 按锁文件安装开发依赖，忽略依赖安装脚本。coding-agent 和 TypeBox 是宿主提供的 peerDependencies，具体开发版本在 devDependencies；不要把它们打包成另一份运行时宿主。
+`npm ci` 按锁文件安装开发依赖，忽略依赖安装脚本。coding-agent、pi-tui 和 TypeBox 是宿主提供的 peerDependencies，具体开发版本在 devDependencies；不要把它们打包成另一份运行时宿主。
 
 ```bash
 # 类型检查，不输出 JavaScript

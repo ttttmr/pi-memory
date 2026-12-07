@@ -131,6 +131,9 @@ test("foreground memory guidance states purpose and leaves note selection and or
   assert.match(writer.description, /MEMORY.md is a small linked entry point/);
   assert.match(h.tools.get("memory_read")!.description, /nextCharacter/);
   assert.match(h.tools.get("memory_search")!.description, /keywords/);
+  for (const name of ["memory_search", "memory_read", "memory_write"]) {
+    assert.ok(h.tools.get(name)!.renderCall && h.tools.get(name)!.renderResult, `${name} has compact TUI renderers`);
+  }
   const note = "Prefer shorter answers.";
   await h.call("memory_write", { path: "preferences.md", content: note, expectedHash: null });
   assert.equal((await readMemoryNote(h.handle, "preferences.md"))!.content, note,
