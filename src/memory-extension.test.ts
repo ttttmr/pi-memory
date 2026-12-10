@@ -80,7 +80,12 @@ async function createExtensionHarness(
     async call(name: string, params: Record<string, unknown>) {
       const tool = tools.get(name)!;
       assert.ok(Value.Check(tool.parameters, params), `Tool arguments valid: ${name}`);
-      return tool.execute("synthetic-call", params, undefined, undefined, ctx as Parameters<typeof tool.execute>[4]);
+      const result = await tool.execute("synthetic-call", params, undefined, undefined, ctx as Parameters<typeof tool.execute>[4]);
+      // Codemode scripts receive structuredContent, so it must mirror the text and match the declared schema.
+      assert.ok(tool.outputSchema, `${name} declares an output schema`);
+      assert.deepEqual(result.structuredContent, resultValue(result));
+      assert.ok(Value.Check(tool.outputSchema, result.structuredContent), `${name} structuredContent matches its output schema`);
+      return result;
     },
     async command(args: string) { await commands.get("memory")!(args, ctx as ExtensionCommandContext); },
     async context(messages: ContextEvent["messages"]) {

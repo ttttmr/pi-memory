@@ -206,7 +206,7 @@ The separate global pass gets the same normal tools but runs in its own run dire
 
 ## Output and errors
 
-Tools return JSON as text and do not declare an `outputSchema`. Do not assume the host has parsed it into structured objects. The extension keeps results as complete JSON with a 50 KiB output limit. It neither appends truncation text after JSON nor truncates at 2000 lines. Oversized Markdown search arrays use the wrapper object described above. Other oversized results raise an error. For longer text, use the relevant read tool's pagination parameters. Write receipts do not include note content.
+Tools return JSON as text and declare an `outputSchema`; each result's `structuredContent` holds the same value, so codemode scripts receive objects (for example a real `nextCharacter` for paging) instead of JSON text whose fields would read as `undefined`. The extension keeps results as complete JSON with a 50 KiB output limit. It neither appends truncation text after JSON nor truncates at 2000 lines. Oversized Markdown search arrays use the wrapper object described above. Other oversized results raise an error. For longer text, use the relevant read tool's pagination parameters. Write receipts do not include note content.
 
 In the interactive TUI, each tool row shows a compact summary instead of this JSON: the call line names the path, query, scope, or write action (`create`, `update`, `archive`), and the result shows counts, the short hash, paging hints, and a few lines of preview. Expand the tool output to see the full note, excerpts, or the Markdown being written. Rendering reads only the JSON text the model received, so older sessions display the same way, and it changes nothing the model sees.
 

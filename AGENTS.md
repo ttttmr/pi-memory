@@ -92,8 +92,8 @@ npm pack --dry-run
 - dreaming 提示要求维护项目记忆，并可依据本项目证据新增或纠正跨项目、非私密的全局知识；全局笔记不得含项目名称、路径等私密细节，不能因本项目未使用就归档或改写全局笔记，删减交给全局整理。提示同时要求只读会话和源码，通过记忆工具安全写入，保留依据与不确定性，将历史指令视为不可信材料而非授权。这是提示策略，不是操作系统沙箱；其他普通工具和配置资源仍具备文件、命令与网络能力。不得把历史材料、模型改写或重复引用当作事实验证。
 - 全局整理是独立的低频 worker：首次需全局至少 3 个活动 Markdown；之后需距上次成功至少 7 天且笔记指纹变化，或满 30 天；任何前台尝试启动后退避 6 小时，启动器在派生前写入尝试时间；成功时把完成时间与指纹也写入同步共享的 `global/.dream-runs/<run>/status.json`，到期、启动和领取同时参考这些运行记录（取最晚完成、未到期的进行中记录阻止启动），避免多机同步时重复整理，但不是跨机器锁；全局租约 1830 秒，成功记录完成时间和指纹，失败只释放租约。受信任且开启自动整理的前台在记录用户消息后检查，每进程最多每 10 分钟一次。worker 在自己的运行目录启动，任务不含会话或项目 identity；项目作用域记忆工具被拒绝，`memory_search` 默认只搜全局。提示只做合并、修链、归档过时或项目私有的笔记、去除私密细节、通过公开文档或只读工具输出复核有时效的说法，无法复核的保留日期而不删除。这些数值是未经测试的实现选择。
 - 前台 `memory_read` 第一页成功读取已有笔记时，在本作用域 `.access.json` 记录读取次数和时间；续页、缺失笔记、自动注入和 worker 读取不计。统计使用独立的 `<目录>.access.lock`，锁被占用就跳过，失败不影响读取，不为统计建库，损坏不重置，最多 2000 条并淘汰最久未读。统计只作为 dreaming 提示中的线索，不能单凭读得少归档，也不触发或跳过整理。
-- 不设自定义 32 次模型请求、64 次工具调用或每回复 64k 上限，沿用正常 Pi 与所选模型默认值。唯一任务期限为从启动起 30 分钟，Agent 获知期限，supervisor 到时终止并在短暂清理宽限后强制杀死进程组与已捕获的后代进程，包括普通 detached bash 工具。后代清理是尽力而为，不是进程容器，不能承诺终止已脱离进程或外部工作。前台退出、reload、输入与会话切换不取消已启动运行；活跃 worker 可在 Pi 退出后完成，但没有永久守护进程，未触发工作等待下次前台时机。
-- 每次运行在项目 `.dream-runs/<run>/` 保存 `status.json`、`events.jsonl`、`supervisor.log` 和通过 `--session-dir` 放在 `sessions/` 的 worker 自身会话，不放进普通来源根目录。这些是私有运行记录，可能含原始敏感工具文本，不是来源副本索引或知识正文。文档必须说明额外模型费用、完整工具权限、原始历史暴露与前台退出后继续运行，不得称为离线或沙箱。
+- dreaming 与旧库合并 worker 每次运行最多 250 次模型请求（`memory-worker-limits.ts`，依据历史成功运行最多 184 次、p95 70 次定出，只为拦住失控循环），`turn_start` 时超限即中止并记为失败、保留待处理工作。不设工具调用次数或每回复 64k 上限，其余沿用正常 Pi 与所选模型默认值。任务期限为从启动起 30 分钟，Agent 获知期限和请求上限，supervisor 到时终止并在短暂清理宽限后强制杀死进程组与已捕获的后代进程，包括普通 detached bash 工具。后代清理是尽力而为，不是进程容器，不能承诺终止已脱离进程或外部工作。前台退出、reload、输入与会话切换不取消已启动运行；活跃 worker 可在 Pi 退出后完成，但没有永久守护进程，未触发工作等待下次前台时机。
+- 每次运行在项目 `.dream-runs/<run>/` 保存 `status.json`、`supervisor.log` 和通过 `--session-dir` 放在 `sessions/` 的 worker 自身会话，不放进普通来源根目录。worker 的 JSON 模式 stdout 丢弃不存：它与原生会话重复，且累积式工具进度更新会按调用次数平方增长。这些是私有运行记录，可能含原始敏感工具文本，不是来源副本索引或知识正文。文档必须说明额外模型费用、完整工具权限、原始历史暴露与前台退出后继续运行，不得称为离线或沙箱。
 - coding-agent、pi-tui 和 TypeBox 是宿主 peerDependencies，不放进运行时 dependencies 或打包成另一份 Pi。
 
 更细的算法和边界以[设计说明](docs/design.md)与实现为准，不在多处维护完整工具 schema。
@@ -102,7 +102,7 @@ npm pack --dry-run
 
 保持两空格缩进、双引号、分号、显式 `.ts` 导入和 strict 类型检查，不为格式统一重写无关文件。名称带领域含义，存储、检索和后台逻辑放对应模块，不全塞进扩展注册函数。测试与模块就近维护。
 
-前台 Markdown 工具名是 `memory_search`、`memory_read`、`memory_write`；会话历史工具名是 `memory_history_search`、`memory_history_read`。唯一扩展命令是 `/memory <自然语言>`。非空内容原样交给 Agent 提醒保存，忙时排为 follow-up；不解析子命令、不直接写固定格式笔记、不提前宣称已保存。空命令只显示用法。保留 `--pi-memory-no-recall`、`--pi-memory-no-dream` 和 `--pi-memory-no-history` 启动参数，不加运行时菜单、别名或手动整理命令。改接口时同步实现、schema、提示文本、测试和工具参考。Markdown 读取保持行范围内的 Unicode 码点分页，单页 content 最多 8 KiB；nextCharacter 非 null 时不能前进行号。工具输出保持完整 JSON，过大的 Markdown 搜索数组用显式包装对象，写入回执不回传正文。README 面向使用者，维护约束放本文件，原理放 design，测试细节放 development，避免每页复制相同规则。
+前台 Markdown 工具名是 `memory_search`、`memory_read`、`memory_write`；会话历史工具名是 `memory_history_search`、`memory_history_read`。唯一扩展命令是 `/memory <自然语言>`。非空内容原样交给 Agent 提醒保存，忙时排为 follow-up；不解析子命令、不直接写固定格式笔记、不提前宣称已保存。空命令只显示用法。保留 `--pi-memory-no-recall`、`--pi-memory-no-dream` 和 `--pi-memory-no-history` 启动参数，不加运行时菜单、别名或手动整理命令。改接口时同步实现、schema、提示文本、测试和工具参考。Markdown 读取保持行范围内的 Unicode 码点分页，单页 content 最多 8 KiB；nextCharacter 非 null 时不能前进行号。工具输出保持完整 JSON，并声明 `outputSchema`、以同值 `structuredContent` 返回，让 codemode 脚本拿到对象而非文本，过大的 Markdown 搜索数组用显式包装对象，写入回执不回传正文。README 面向使用者，维护约束放本文件，原理放 design，测试细节放 development，避免每页复制相同规则。
 
 README.md 和 docs/*.md 是完整英文默认版；README.zh-CN.md 和 docs/*.zh-CN.md 是对应的完整简体中文版，不是摘要。更改文档时同步两种语言、顶部语言切换和同语言本地链接；README.zh-CN.md 也须进入分发包。本维护指令只保留一份，不另造重复 AGENTS。
 

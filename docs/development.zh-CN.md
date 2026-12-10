@@ -121,7 +121,7 @@ PI_MEMORY_DIR=/absolute/path/to/scratch-memory \
 5. 让 Agent 归档普通笔记，确认活动搜索移除、旧正文保留、索引需单独维护，MEMORY.md 不能归档。
 6. 用 `--pi-memory-no-recall` 重启，确认工具仍能读写；不带该参数重启后恢复索引召回。不要把 recall 开关当成 dreaming 开关，两者没有运行时切换命令。
 7. 另行获得模型调用授权后，不带 `--pi-memory-no-dream` 重启。跨合成会话累计 50 条新的实际用户消息，观察独立启动、额外请求与普通 Agent 工具和资源；启动时已有历史不得计数。分别检查旧笔记需纠正，以及只有合成历史、尚无笔记的项目。v1 待处理批次迁移后应可触发一次整理，不能把旧轮数伪装成用户消息。没有手动 dreaming 命令。
-8. 运行中输入消息、导航或切换会话、reload 并退出前台，确认 worker 继续处理原项目，并可在前台退出后成功确认。检查 `.dream-runs/<run>/status.json`、`events.jsonl`、`supervisor.log` 和 worker 自身 `sessions/`，不凭启动回执判断完成。确认领取代次后，新工作必须仍待处理。
+8. 运行中输入消息、导航或切换会话、reload 并退出前台，确认 worker 继续处理原项目，并可在前台退出后成功确认。检查 `.dream-runs/<run>/status.json`、`supervisor.log` 和 worker 自身 `sessions/`，不凭启动回执判断完成。确认领取代次后，新工作必须仍待处理。
 9. 通过可控制子进程测试期限、启动失败与 worker 失败：确认先终止再强制杀死进程组与已捕获的后代进程（包括 worker 退出后仍存活的 detached 工具）、保留待处理工作和部分写入、有效租约下不重复启动。确认关闭自动整理仍记录新用户消息，但不启动新 worker；活跃 worker 仍继续，全部前台关闭时未触发的工作不得自行启动。普通测试授权不包含真实模型超时试验。
 
 ### 交互式与长活 RPC 的验收边界

@@ -7,6 +7,7 @@ import {
   type MemoryMergeClaim, type MemoryMergeWorkerConfig,
 } from "./memory-merge.ts";
 import { resolveMemoryProject } from "./memory-store.ts";
+import { installMemoryWorkerRequestLimit, MemoryWorkerRequestLimit } from "./memory-worker-limits.ts";
 
 /** Detached worker extension for the mechanism-triggered project store-merge task (not regular dreaming). */
 export default function memoryMergeWorkerExtension(pi: ExtensionAPI): void {
@@ -20,6 +21,8 @@ export default function memoryMergeWorkerExtension(pi: ExtensionAPI): void {
   let finalized = false;
   let outcome: "completed" | "error" | "aborted" | undefined;
   let initializationError: unknown;
+  const requestLimit = new MemoryWorkerRequestLimit(config.maxModelRequests);
+  installMemoryWorkerRequestLimit(pi, requestLimit);
 
   const status = async (state: string, extra: Record<string, unknown> = {}) => {
     const temporary = join(config.runDirectory, `status.${process.pid}.tmp`);
@@ -29,6 +32,8 @@ export default function memoryMergeWorkerExtension(pi: ExtensionAPI): void {
       deadline: config.deadline,
       workerPid: process.pid,
       updatedAt: new Date().toISOString(),
+      modelRequests: requestLimit.requests,
+      maxModelRequests: requestLimit.max,
       ...extra,
     }) + "\n", { mode: 0o600 });
     await rename(temporary, join(config.runDirectory, "status.json"));
@@ -91,7 +96,7 @@ export default function memoryMergeWorkerExtension(pi: ExtensionAPI): void {
       customType: "pi-memory-merge-clock",
       display: false,
       timestamp: Date.now(),
-      content: `Merge clock: current time ${new Date().toISOString()}; hard deadline ${new Date(config.deadline).toISOString()}; approximately ${Math.max(0, Math.floor((config.deadline - Date.now()) / 1000))} seconds remain.`,
+      content: `Merge clock: current time ${new Date().toISOString()}; hard deadline ${new Date(config.deadline).toISOString()}; approximately ${Math.max(0, Math.floor((config.deadline - Date.now()) / 1000))} seconds remain; ${requestLimit.describe()}.`,
     }],
   }));
 
@@ -99,11 +104,13 @@ export default function memoryMergeWorkerExtension(pi: ExtensionAPI): void {
 
   pi.on("agent_settled", async (event, ctx) => {
     const last = ctx.sessionManager.getBranch().findLast((entry) => entry.type === "message" && entry.message.role === "assistant");
-    const success = !event.aborted && outcome === "completed" && Date.now() < config.deadline &&
+    const success = !requestLimit.exceeded && !event.aborted && outcome === "completed" && Date.now() < config.deadline &&
       last?.type === "message" && last.message.role === "assistant" && last.message.stopReason === "stop";
     await finish(
       success,
-      success ? undefined : "Memory store merge did not finish normally before its deadline; legacy stores remain intact and completed writes are retained.",
+      success ? undefined : requestLimit.exceeded ?
+        `Memory store merge reached its ${requestLimit.max} model-request limit; legacy stores remain intact and completed writes are retained.` :
+        "Memory store merge did not finish normally before its deadline; legacy stores remain intact and completed writes are retained.",
     );
   });
 

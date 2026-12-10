@@ -7,7 +7,7 @@ import {
   launchDetachedMemoryWorker, MEMORY_WORKER_TIMEOUT_MS, type MemoryWorkerLaunchDependencies,
 } from "./memory-worker-launch.ts";
 
-/** A dream has no request or tool-call quota; its independent process has a 30-minute deadline. */
+/** A dream has a model-request limit but no tool-call quota; its independent process has a 30-minute deadline. */
 export const MEMORY_DREAM_TIMEOUT_MS = MEMORY_WORKER_TIMEOUT_MS;
 
 /** Only serializable launch capabilities cross the foreground/background process boundary. */
@@ -19,6 +19,8 @@ export interface MemoryDreamOptions {
   sessionRoots: string[];
   /** Trusted local checkout directory for project dreams (required when handle.identity is a remote ID). */
   workerCwd?: string;
+  /** Model-request limit for the worker; defaults to MEMORY_WORKER_MAX_MODEL_REQUESTS. */
+  maxModelRequests?: number;
 }
 
 /** Worker launch metadata contains no copied conversation, API keys, or mutable foreground context. */

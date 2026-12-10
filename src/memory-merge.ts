@@ -11,8 +11,9 @@ import {
 import {
   launchDetachedMemoryWorker, MEMORY_WORKER_TIMEOUT_MS, type MemoryWorkerLaunchDependencies,
 } from "./memory-worker-launch.ts";
+import { MEMORY_WORKER_MAX_MODEL_REQUESTS } from "./memory-worker-limits.ts";
 
-/** Merge workers share the 30-minute wall-clock deadline; the lease covers setup and cleanup. */
+/** Merge workers share the 30-minute wall-clock deadline and model-request limit; the lease covers setup and cleanup. */
 export const MEMORY_MERGE_TIMEOUT_MS = MEMORY_WORKER_TIMEOUT_MS;
 const MEMORY_MERGE_LEASE_MILLISECONDS = 1_830_000;
 /** Failed or unconfirmed merge launches back off for one hour while the pending sources remain unchanged. */
@@ -44,6 +45,8 @@ export interface MemoryMergeOptions {
   thinkingLevel?: string;
   workerCwd: string;
   sources: MemoryMergeSourceSnapshot[];
+  /** Model-request limit for the worker; defaults to MEMORY_WORKER_MAX_MODEL_REQUESTS. */
+  maxModelRequests?: number;
 }
 
 /** Worker launch metadata passed to the detached merge extension. */
@@ -353,7 +356,7 @@ Project: ${JSON.stringify(config.handle.identity)}
 Project working directory: ${JSON.stringify(config.workerCwd)}
 Primary project memory directory: ${JSON.stringify(config.handle.directory)}
 Started at: ${new Date(config.deadline - MEMORY_MERGE_TIMEOUT_MS).toISOString()}
-Hard wall-clock deadline: ${new Date(config.deadline).toISOString()} (30 minutes total, including startup). You may finish as soon as consolidation is complete.
+Hard wall-clock deadline: ${new Date(config.deadline).toISOString()} (30 minutes total, including startup). This pass may send at most ${config.maxModelRequests ?? MEMORY_WORKER_MAX_MODEL_REQUESTS} model requests; there is no separate tool-call quota. The run is stopped at the deadline or before a request beyond that limit. You may finish as soon as consolidation is complete.
 
 One or more older or sibling memory stores from other checkouts, worktrees, or clones of this same repository were found on this machine. Your job is to read every listed Markdown note from those legacy/sibling stores and merge all valuable, non-duplicate project knowledge into the primary project memory store.
 

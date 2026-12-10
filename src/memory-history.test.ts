@@ -77,6 +77,10 @@ async function historyFixture(t: TestContext) {
     const text = result.content[0];
     assert.ok(text?.type === "text");
     assert.ok(Buffer.byteLength(text.text) <= 50 * 1024);
+    // Codemode scripts receive structuredContent, so it must mirror the text and match the declared schema.
+    assert.ok(tool.outputSchema, `${name} declares an output schema`);
+    assert.deepEqual(result.structuredContent, JSON.parse(text.text));
+    assert.ok(Value.Check(tool.outputSchema, result.structuredContent), `${name} structuredContent matches its output schema`);
     return JSON.parse(text.text);
   }
   function writeSyntheticSession(project: string, sessionDir: string, content: string) {

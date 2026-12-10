@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { getPackageDir } from "@earendil-works/pi-coding-agent";
 import { watchMemoryDreamStatus, type MemoryDreamNotification } from "./memory-dream-notifications.ts";
 
-/** Background workers have no request or tool-call quota; their independent process has a 30-minute deadline. */
+/** Background workers have a model-request limit (memory-worker-limits.ts) and a 30-minute process deadline. */
 export const MEMORY_WORKER_TIMEOUT_MS = 30 * 60 * 1000;
 
 /** Test and observer hooks shared by detached memory workers (dreaming and store merge). */
@@ -42,7 +42,7 @@ export interface DetachedMemoryWorkerSpec {
 // with its own peer aliases, even when this git-installed package has no local node_modules.
 const MEMORY_WORKER_SUPERVISOR = `
 const { spawn, spawnSync } = require("node:child_process");
-const { readFileSync, writeFileSync, renameSync, openSync, closeSync } = require("node:fs");
+const { readFileSync, writeFileSync, renameSync } = require("node:fs");
 const { join } = require("node:path");
 const launch = JSON.parse(process.env.PI_MEMORY_DREAM_LAUNCH);
 const label = launch.label || "Memory dream";
@@ -98,7 +98,8 @@ function killWorkerDescendants(captured) {
     try { process.kill(entry.pid, "SIGKILL"); } catch {}
   }
 }
-const events = openSync(join(launch.runDirectory, "events.jsonl"), "wx", 0o600);
+// JSON-mode stdout duplicates the worker's native session and can grow quadratically with
+// cumulative tool updates, so it is discarded; stderr goes to supervisor.log.
 let child;
 let timedOut = false;
 let hardTimer;
@@ -116,7 +117,7 @@ const deadlineTimer = setTimeout(() => {
   }, launch.killGraceMs);
 }, Math.max(0, launch.deadline - Date.now()));
 try {
-  child = spawn(process.execPath, launch.args, { cwd: launch.workerCwd, env: process.env, stdio: ["ignore", events, "inherit"] });
+  child = spawn(process.execPath, launch.args, { cwd: launch.workerCwd, env: process.env, stdio: ["ignore", "ignore", "inherit"] });
   status("starting", { supervisorPid: process.pid, workerPid: child.pid });
   child.on("error", error => { status("failed", { error: error.message }); clearTimeout(deadlineTimer); process.exitCode = 1; });
   child.on("close", (code, signal) => {
@@ -136,7 +137,7 @@ try {
   status("failed", { error: error.message });
   clearTimeout(deadlineTimer);
   process.exitCode = 1;
-} finally { closeSync(events); }
+}
 `;
 
 /** Spawn one detached POSIX supervisor + Pi CLI worker with private run logs, hard deadline, and status watching. */

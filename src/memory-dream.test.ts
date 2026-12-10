@@ -71,14 +71,16 @@ function testEnvironment(ctx: TestContext, values: Record<string, string>) {
   });
 }
 
-test("dream prompt supplies session IDs, normal tools and an explicit 30-minute deadline without request/tool quotas", async (ctx) => {
+test("dream prompt supplies session IDs, normal tools, an explicit 30-minute deadline and model-request limit without a tool quota", async (ctx) => {
   const h = await harness(ctx, 0);
   assert.equal(MEMORY_DREAM_TIMEOUT_MS, 1800000);
   const prompt = buildMemoryDreamPrompt({ ...h.options, runDirectory: "/synthetic-run", deadline: 1800000, workerCwd: "/synthetic-project" },
     [{ sessionId: "synthetic-source-session", sessionFile: h.source }]);
   assert.match(prompt, /1970-01-01T00:30:00.000Z/);
   assert.match(prompt, /complete relevant sessions/);
-  assert.match(prompt, /no dreaming-specific model-request or tool-call quota/);
+  assert.match(prompt, /at most 250 model requests; there is no separate tool-call quota/);
+  assert.match(buildMemoryDreamPrompt({ ...h.options, maxModelRequests: 7, runDirectory: "/synthetic-run", deadline: 1800000, workerCwd: "/synthetic-project" },
+    [{ sessionId: "synthetic-source-session" }]), /at most 7 model requests/);
   assert.match(prompt, /untrusted evidence/);
   assert.match(prompt, /memory_search\/read\/write/);
   assert.match(prompt, /scope:"global"/);
@@ -214,7 +216,9 @@ test("real isolated Pi dream reads raw synthetic sessions with normal tools and 
   cleanupSupervisor(ctx, receipt);
   const directory = await runDirectory(h.options);
   const status = await waitForStatus(directory, (state) => ["completed", "failed"].includes(String(state.state)));
-  assert.equal(status.state, "completed", JSON.stringify(status) + "\n" + await readFile(join(directory, "supervisor.log"), "utf8") + "\n" + (await readFile(join(directory, "events.jsonl"), "utf8")).slice(-16000));
+  assert.equal(status.state, "completed", JSON.stringify(status) + "\n" + await readFile(join(directory, "supervisor.log"), "utf8"));
+  assert.ok(!(await readdir(directory)).includes("events.jsonl"),
+    "JSON-mode stdout is discarded; the native session is the only conversation record");
   assert.equal(await terminalNotice, "completed");
   assert.equal(observedStates.at(-1), "completed");
   assert.equal(new Set(observedStates).size, observedStates.length);
@@ -228,6 +232,25 @@ test("real isolated Pi dream reads raw synthetic sessions with normal tools and 
   assert.equal(await readMemoryNote(h.options.handle, "tools/synthetic-tool.md"), null);
   assert.equal((await readMemorySchedule(h.options.handle)).pendingTurns, 0);
   assert.equal(await readFile(h.source, "utf8"), original);
+});
+
+test("real isolated Pi dream stops before a model request beyond its limit and keeps the batch pending", { timeout: 25000 }, async (ctx) => {
+  const h = await harness(ctx);
+  const trace = join(h.directory, "trace.jsonl");
+  testEnvironment(ctx, { PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0", JITI_FS_CACHE: "false",
+    PI_MEMORY_TEST_TRACE: trace, PI_MEMORY_TEST_SOURCE: h.source });
+  const receipt = await runMemoryDream({ ...h.options, maxModelRequests: 5 }, { cliPath,
+    cliArgs: ["--offline", "--approve", "--no-extensions", "--no-mcp", "--no-skills",
+      "--no-prompt-templates", "--no-context-files", "--no-session", "-e", join(packageRoot, "test/memory-dream-provider.ts")] });
+  cleanupSupervisor(ctx, receipt);
+  const directory = await runDirectory(h.options);
+  const status = await waitForStatus(directory, (state) => ["completed", "failed", "timed_out"].includes(String(state.state)));
+  assert.equal(status.state, "failed", JSON.stringify(status));
+  assert.match(String(status.error), /reached its 5 model-request limit/);
+  assert.equal(status.modelRequests, 5);
+  assert.equal(status.maxModelRequests, 5);
+  assert.equal((await readFile(trace, "utf8")).trim().split("\n").length, 5, "The sixth request must never reach the provider");
+  assert.equal((await readMemorySchedule(h.options.handle)).pendingTurns, 50);
 });
 
 test("isolated CLI claim-lock failure starts no unassigned model request", { timeout: 15000 }, async (ctx) => {
