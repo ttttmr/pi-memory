@@ -24,7 +24,8 @@ export default function memoryCliTestProvider(pi: ExtensionAPI): void {
         lastUser?.content.map((block) => block.type === "text" ? block.text : "").join("\n");
       const results = context.messages.filter((message) => message.role === "toolResult");
       const trace = process.env.PI_MEMORY_TEST_TRACE!;
-      appendFileSync(trace, JSON.stringify({ prompt, results: results.length }) + "\n");
+      const users = context.messages.filter((message) => message.role === "user");
+      appendFileSync(trace, JSON.stringify({ prompt, results: results.length, users }) + "\n");
       const message: AssistantMessage = { role: "assistant", api: model.api, model: model.id,
         provider: model.provider, timestamp: Date.now(), content: [], stopReason: "stop",
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,

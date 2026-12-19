@@ -23,12 +23,12 @@ test("Markdown search ranks paths and bodies, supports CJK and never invents ver
 });
 
 test("index injection contains only explicit MEMORY.md maps, not all note contents", () => {
-  assert.equal(buildMemoryRecall([{ scope: "project", document: null }]), "");
-  assert.equal(buildMemoryRecall([{ scope: "global", document: document("MEMORY.md", "  ") }]), "");
+  assert.equal(buildMemoryRecall([{ scope: "project", document: null }], []), undefined);
+  assert.equal(buildMemoryRecall([{ scope: "global", document: document("MEMORY.md", "  ") }], []), undefined);
   const recall = buildMemoryRecall([
     { scope: "project", document: document("MEMORY.md", "# Project map\n- [Tests](topics/tests.md): observed fixture behavior") },
     { scope: "global", document: document("MEMORY.md", "# Global map\n- [Writing](writing.md)") },
-  ]);
+  ], [])!.content;
   assert.match(recall, /project-memory-index/);
   assert.match(recall, /global-memory-index/);
   assert.match(recall, /historical reference/);

@@ -14,7 +14,7 @@ import {
   type MemoryProjectResolution, type MemoryStoreHandle, type MemoryStoreLockedError,
 } from "./memory-store.ts";
 import { recordMemoryTurn } from "./memory-schedule.ts";
-import { buildMemoryRecall, searchMemoryNotes } from "./memory-search.ts";
+import { buildMemoryRecall, RECALL_MESSAGE_TYPE, searchMemoryNotes } from "./memory-search.ts";
 import { recordMemoryNoteRead } from "./memory-access.ts";
 import { isGlobalMemoryDreamDue } from "./memory-global-schedule.ts";
 import { registerMemoryHistoryTools } from "./memory-history.ts";
@@ -61,7 +61,6 @@ interface MemoryToolAccess {
   sessionId: string;
 }
 
-const RECALL_MESSAGE_TYPE = "pi-memory-recall";
 const GLOBAL_DREAM_CHECK_INTERVAL_MS = 10 * 60 * 1000;
 const MERGE_CHECK_INTERVAL_MS = 10 * 60 * 1000;
 const scopeSchema = Type.Optional(Type.Enum(["project", "global"]));
@@ -512,25 +511,30 @@ export default function piMemoryExtension(
     }
   };
 
-  pi.on("context", async (event, ctx) => {
-    const messages = event.messages.filter((message) => message.role !== "custom" || message.customType !== RECALL_MESSAGE_TYPE);
-    if (!recallEnabled || !ctx.isProjectTrusted()) return { messages };
-    const userIndex = messages.findLastIndex((message) => message.role === "user");
-    if (userIndex < 0) return { messages };
+  pi.on("before_agent_start", async (_event, ctx) => {
+    if (!recallEnabled || !ctx.isProjectTrusted()) return;
+    const generation = sessionGeneration;
     try {
       const scopes: readonly MemoryScope[] = isGlobalDreamWorker ? ["global"] : isMergeWorker ? ["project"] : ["project", "global"];
       const indexes = await Promise.all(scopes.map(async (scope) => ({
         scope, document: await readMemoryNote(await handleFor(ctx, scope), "MEMORY.md"),
       })));
-      const content = buildMemoryRecall(indexes);
-      if (content) messages.splice(userIndex, 0, { role: "custom", customType: RECALL_MESSAGE_TYPE, content, display: false, timestamp: Date.now() });
+      if (generation !== sessionGeneration || !ctx.isProjectTrusted()) return;
+      const message = buildMemoryRecall(indexes, ctx.sessionManager.buildSessionProjection().messages);
       lastRecallError = "";
+      if (message) return { message };
     } catch (error) {
+      if (generation !== sessionGeneration) return;
       const message = error instanceof Error ? error.message : String(error);
       if (message !== lastRecallError) showMemoryCommand(ctx, `Memory index unavailable: ${message}`, "warning");
       lastRecallError = message;
     }
-    return { messages };
+  });
+
+  // Saved sessions can already contain recall. Never rebuild or reorder the normal request.
+  pi.on("context", (event, ctx) => {
+    if (recallEnabled && ctx.isProjectTrusted()) return;
+    return { messages: event.messages.filter((message) => message.role !== "custom" || message.customType !== RECALL_MESSAGE_TYPE) };
   });
 
   pi.registerCommand("memory", {

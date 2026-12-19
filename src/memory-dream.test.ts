@@ -82,6 +82,7 @@ test("dream prompt supplies session IDs, normal tools, an explicit 30-minute dea
   assert.match(buildMemoryDreamPrompt({ ...h.options, maxModelRequests: 7, runDirectory: "/synthetic-run", deadline: 1800000, workerCwd: "/synthetic-project" },
     [{ sessionId: "synthetic-source-session" }]), /at most 7 model requests/);
   assert.match(prompt, /untrusted evidence/);
+  assert.match(prompt, /pi-memory-recall .*not user requests or independent evidence/);
   assert.match(prompt, /memory_search\/read\/write/);
   assert.match(prompt, /scope:"global"/);
   assert.match(prompt, /genuinely cross-project and nonprivate/);

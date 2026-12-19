@@ -4,6 +4,7 @@ import type { FSWatcher, watch } from "node:fs";
 import { mkdir, readFile, readdir, rmdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { SessionManager, type BeforeAgentStartEventResult } from "@earendil-works/pi-coding-agent";
 import type {
   ContextEvent, ExtensionAPI, ExtensionCommandContext, ExtensionContext, ExtensionEvent, ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
@@ -48,6 +49,7 @@ async function createExtensionHarness(
   const userEntries = () => Array.from({ length: leafNumber }, (_, index) => ({
     type: "message", id: `synthetic-entry-${index + 1}`, message: { role: "user", content: "Synthetic task" },
   }));
+  const session = SessionManager.inMemory(cwd);
   const ctx = {
     cwd, hasUI: true, mode: "print", isProjectTrusted: () => trusted,
     model: { id: "synthetic-model", provider: "synthetic-provider", maxTokens: 65536 }, modelRegistry: {},
@@ -56,6 +58,7 @@ async function createExtensionHarness(
       getCwd: () => cwd, getSessionDir: () => join(directory, "isolated-sessions"),
       getSessionFile: () => join(directory, "isolated-sessions", `${sessionId}.jsonl`),
       getEntries: () => userEntries(), getBranch: () => userEntries(),
+      buildSessionProjection: () => session.buildSessionProjection(),
     },
     ui: { notify: (message: string) => notices.push(message), setStatus: (_key: string, value: string | undefined) => { if (!value) dreamFinished?.(); },
       confirm: () => { throw new Error("No mandatory human approval is allowed"); } },
@@ -88,9 +91,19 @@ async function createExtensionHarness(
       return result;
     },
     async command(args: string) { await commands.get("memory")!(args, ctx as ExtensionCommandContext); },
-    async context(messages: ContextEvent["messages"]) {
-      return await handlers.get("context")!({ type: "context", messages }, ctx) as { messages: ContextEvent["messages"] };
+    session,
+    async recall() {
+      const result = await handlers.get("before_agent_start")!({ messageType: "user" }, ctx) as BeforeAgentStartEventResult | undefined;
+      const message = result?.message;
+      if (message) session.appendCustomMessageEntry(message.customType, message.content, message.display, message.details);
+      return message;
     },
+    async context() {
+      const messages = session.buildSessionProjection().messages;
+      const result = await handlers.get("context")!({ type: "context", messages }, ctx) as Pick<ContextEvent, "messages"> | undefined;
+      return result?.messages ?? messages;
+    },
+
     async event(name: string, newTurn = true, payload: Record<string, unknown> = {}) {
       if (name === "agent_settled" && newTurn) leafNumber++;
       await handlers.get(name)?.(payload, ctx);
@@ -155,14 +168,11 @@ test("autonomous Markdown writes, edits, links and archive work without human re
   assert.equal(saved.action, "upsert");
   const index = "# Memory\n- [Testing](topics/testing.md): observed synthetic fixture, not universal advice\n";
   await h.call("memory_write", { path: "MEMORY.md", content: index, expectedHash: null });
-  const messages: ContextEvent["messages"] = [{ role: "user", content: "Completely unrelated latest question", timestamp: 1 }];
-  const recalled = await h.context(messages);
-  assert.equal(recalled.messages.length, 2, "Small map is available regardless of keyword query");
-  assert.equal(messages.length, 1);
-  assert.equal((await h.context(recalled.messages)).messages.length, 2, "Recall never accumulates");
-  const recall = JSON.stringify(recalled.messages[0]);
+  const recall = JSON.stringify(await h.recall());
   assert.match(recall, /topics\/testing.md/);
   assert.ok(!recall.includes(memoryTestContent), "Full note stays outside injected context");
+  assert.equal(await h.recall(), undefined, "Unchanged recall never accumulates");
+
   const read = resultValue(await h.call("memory_read", { path: "topics/testing.md", offset: 1, limit: 1 }));
   assert.equal(read.hash, saved.hash);
   assert.equal(read.hasMore, true);
@@ -201,25 +211,78 @@ test("global writes are autonomous and isolated; project access still requires t
   const h = await createExtensionHarness(testCtx);
   await h.call("memory_write", { scope: "global", path: "MEMORY.md", content: "# Shared nonprivate preference", expectedHash: null });
   assert.equal((await listMemoryNotes(h.handle)).length, 0);
-  assert.match(JSON.stringify((await h.context([{ role: "user", content: "hello", timestamp: 1 }])).messages), /global-memory-index/);
+  assert.match(JSON.stringify(await h.recall()), /global-memory-index/);
+  h.session.appendCustomMessageEntry("other", "Unrelated", false);
   h.setTrust(false);
-  assert.equal((await h.context([{ role: "user", content: "hello", timestamp: 1 }])).messages.length, 1);
+  assert.equal(await h.recall(), undefined);
+  assert.deepEqual((await h.context()).map((message) => message.role === "custom" && message.customType), ["other"]);
+
   await assert.rejects(h.call("memory_write", { path: "notes.md", content: "not trusted", expectedHash: null }), /project trust/);
   assert.match(JSON.stringify(await h.call("memory_search", { scope: "global" })), /Shared nonprivate/);
 });
 
-test("recall startup flag resets per session and corrupt index does not abort foreground context", async (testCtx) => {
-  const flags = ["pi-memory-no-recall"];
+test("recall appends only changed scopes and explicitly retires an index once", async (testCtx) => {
+  const h = await createExtensionHarness(testCtx);
+  assert.equal(await h.recall(), undefined);
+  const path = "MEMORY.md";
+  const project = resultValue(await h.call("memory_write", { path, content: "# Original", expectedHash: null }));
+  const global = resultValue(await h.call("memory_write", { scope: "global", path, content: "# Shared", expectedHash: null }));
+  const first = await h.recall();
+  assert.equal(first?.display, false);
+  assert.deepEqual(first?.details, { hashes: { project: project.hash, global: global.hash } });
+  const prefix = await h.context();
+  await h.call("memory_write", { path, content: "# Updated", expectedHash: project.hash });
+  assert.deepEqual(await h.context(), prefix, "Tool continuations do not rewrite or append recall");
+  const update = await h.recall();
+  assert.match(String(update?.content), /# Updated/);
+  assert.doesNotMatch(String(update?.content), /global-memory-index|# Shared/);
+  assert.deepEqual((await h.context()).slice(0, -1), prefix);
+  assert.equal(await h.recall(), undefined);
+  await writeFile(join(h.root, "global", path), "  ");
+  const cleared = await h.recall();
+  assert.deepEqual(cleared?.details, { hashes: { global: null } });
+  assert.match(String(cleared?.content), /Disregard earlier global indexes/);
+  assert.equal(await h.recall(), undefined);
+  await writeFile(join(h.root, "global", path), "# Shared");
+  assert.deepEqual((await h.recall())?.details, { hashes: { global: global.hash } });
+});
+
+test("recall follows Pi's projected branch, including context omissions and compaction retention", async (testCtx) => {
+  const h = await createExtensionHarness(testCtx);
+  await h.call("memory_write", { path: "MEMORY.md", content: "# Index", expectedHash: null });
+  const root = h.session.appendMessage({ role: "user", content: "Question", timestamp: 1 });
+  assert.ok(await h.recall());
+  const original = h.session.getLeafId()!;
+  h.session.branch(root);
+  assert.ok(await h.recall(), "A sibling branch cannot suppress recall");
+  h.session.branch(original);
+  assert.equal(await h.recall(), undefined);
+  h.session.appendContextEdit(original, null);
+  assert.ok(await h.recall());
+  h.session.appendCompaction("Retained", h.session.getLeafId(), 100);
+  assert.equal(await h.recall(), undefined);
+  h.session.appendCompaction("Dropped", null, 100);
+  assert.ok(await h.recall());
+});
+
+test("disabled recall filters saved messages; corrupt indexes warn without replacing a good version", async (testCtx) => {
+  const flags: string[] = [];
   const h = await createExtensionHarness(testCtx, undefined, flags);
   await h.call("memory_write", { path: "MEMORY.md", content: "# Index", expectedHash: null });
-  const messages: ContextEvent["messages"] = [{ role: "user", content: "hello", timestamp: 1 }];
-  assert.equal((await h.context(messages)).messages.length, 1);
+  assert.ok(await h.recall());
+  flags.push("pi-memory-no-recall");
+  await h.event("session_start");
+  assert.equal(await h.recall(), undefined);
+  assert.deepEqual(await h.context(), []);
   flags.pop();
   await h.event("session_start");
-  assert.equal((await h.context(messages)).messages.length, 2);
+  assert.equal((await h.context()).length, 1);
+  assert.equal(await h.recall(), undefined);
   await writeFile(join(h.handle.directory, "MEMORY.md"), "x".repeat(9000));
-  assert.equal((await h.context(messages)).messages.length, 1);
+  assert.equal(await h.recall(), undefined);
   assert.match(h.notices.at(-1)!, /Memory index unavailable/);
+  await writeFile(join(h.handle.directory, "MEMORY.md"), "# Repaired");
+  assert.match(String((await h.recall())?.content), /# Repaired/);
   assert.equal(h.handlers.has("session_before_compact"), false);
 });
 
@@ -422,7 +485,7 @@ test("dream worker retains memory tools and recall but never records or launches
   await h.event("agent_settled", false);
   assert.equal(calls, 0);
   assert.equal((await readMemorySchedule(h.handle)).observedTurns, 0);
-  assert.equal((await h.context([{ role: "user", content: "Synthetic maintenance", timestamp: 1 }])).messages.length, 2);
+  assert.match(String((await h.recall())?.content), /# Worker index/);
 });
 
 test("foreground reads record advisory access statistics; continuation pages and missing notes do not", async (testCtx) => {
@@ -475,9 +538,7 @@ test("a global dream worker cannot touch project memory and records no access", 
   await h.call("memory_write", { scope: "global", path: "tools/g.md", content: memoryTestContent, expectedHash: null });
   await h.call("memory_read", { scope: "global", path: "tools/g.md" });
   await assert.rejects(readFile(join(h.root, "global", ".access.json")), { code: "ENOENT" });
-  const recalled = await h.context([{ role: "user", content: "Global pass", timestamp: 1 }]);
-  assert.equal(recalled.messages.length, 2);
-  const firstText = JSON.stringify(recalled.messages[0]);
+  const firstText = String((await h.recall())?.content);
   assert.match(firstText, /<global-memory-index/);
   assert.doesNotMatch(firstText, /<project-memory-index/);
   assert.deepEqual(h.notices, []);

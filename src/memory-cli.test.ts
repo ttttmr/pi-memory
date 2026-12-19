@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { RpcClient } from "@earendil-works/pi-coding-agent";
 import { createMemoryTestDirectory } from "../test/memory-fixtures.ts";
-import { createMemoryStoreHandle, readMemoryNote } from "./memory-store.ts";
+import { createMemoryStoreHandle, readMemoryNote, writeMemoryNote } from "./memory-store.ts";
 
 const packageRoot = fileURLToPath(new URL("../", import.meta.url));
 const cliPath = resolve(packageRoot, "node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
@@ -83,8 +83,25 @@ for (const busy of [false, true]) {
     assert.equal((await client.newSession()).cancelled, false);
     await client.promptAndWait("An unrelated fresh session question", undefined, 5000);
     assert.equal(await client.getLastAssistantText(), "SYNTHETIC_INDEX_RECALLED");
+    await client.promptAndWait("A follow-up question", undefined, 5000);
+    const index = (await readMemoryNote(handle, "MEMORY.md"))!;
+    await writeMemoryNote(handle, { path: "MEMORY.md", content: "# Revised index", expectedHash: index.hash });
+    await client.promptAndWait("One more question", undefined, 5000);
     const calls = (await readFile(trace, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
-    assert.equal(calls.length, busy ? 4 : 3);
+    assert.equal(calls.length, busy ? 6 : 5);
+    const fresh = calls.at(-3).users;
+    assert.equal(fresh.length, 2);
+    assert.match(JSON.stringify(fresh[0]), /unrelated fresh session question/);
+    assert.match(JSON.stringify(fresh[1]), /preferences.md/);
+    const followUp = calls.at(-2).users;
+    assert.deepEqual(followUp.slice(0, -1), fresh, "Follow-ups keep the first request intact");
+    const revised = calls.at(-1).users;
+    assert.deepEqual(revised.slice(0, -2), followUp, "Updating the index only appends messages");
+    assert.match(JSON.stringify(revised.at(-1)), /Revised index/);
+    const history = await client.getMessages();
+    assert.equal(history.filter((m) => m.role === "user").length, 3);
+    assert.equal(history.filter((m) => m.role === "custom" && m.customType === "pi-memory-recall" && !m.display).length, 2);
+
     assert.equal(calls[busy ? 1 : 0].prompt, "Remember this for future turns and sessions using the memory tools:\n\nPrefer concise fixture responses.");
     assert.ok(!(await readdir(agentDir)).includes("sessions"), "Both invocations use ephemeral sessions");
   });

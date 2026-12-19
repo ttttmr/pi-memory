@@ -30,7 +30,7 @@ Requirements, observations, and feedback in foreground context
                          v
                   Topic notes <--- Path links in MEMORY.md
                        ^                     |
-                       |                     | Small index loaded before foreground requests
+                       |                     | Updated indexes appended at run start
                        |                     v
                        +--- memory_read --- Foreground model decides whether to use it
                        |
@@ -50,18 +50,17 @@ Foreground writing guidance explains only the purpose of memory across future tu
 
 `session_start` reads the startup switches. `--pi-memory-no-recall` and `--pi-memory-no-dream` disable recall and automatic maintenance respectively. The hook also registers `memory_history_search` and `memory_history_read` unless this is a dreaming worker or `--pi-memory-no-history` was set. The switches neither clear memory files nor reset project-level pending user-message counts. To restore a feature, restart Pi without the corresponding disabling flag; there are no runtime toggle commands. Read-only startup and reads of missing memory do not create directories. Recording the first new actual user message may create the project directory, identity metadata, and scheduling file even if no Markdown notes exist yet. The model still decides whether to create knowledge content. A failed write may also leave directories that were already created.
 
-### Before a model request, the extension loads only the entry index
+### Pi appends changed indexes to the session
 
-The `context` hook runs when recall is enabled, the project is trusted, and the messages contain a user request:
+At `before_agent_start`, if recall is enabled and the project is trusted, the extension reads the project and global `MEMORY.md` files. It compares each hash with the last one for that scope in Pi's active session projection (`buildSessionProjection`). This accounts for branch selection, compaction and omitted entries. There is no separate list of insertion positions to restore on resume.
 
-1. Take a copy of the current messages and remove this extension's existing temporary index messages to prevent accumulation.
-2. Read `MEMORY.md` from the current project and global directories.
-3. Temporarily insert nonempty indexes and a reminder about historical material before the most recent user message.
-4. Return the message copy to Pi and continue the normal model request.
+Pi appends one hidden `pi-memory-recall` custom message after the triggering input if either index changed. It contains only the changed scopes, with their hashes in `details`. Each section replaces earlier versions of that scope, not the other scope. A newly empty or missing index gets one withdrawal notice; an initially empty index adds nothing. A read error produces a warning and skips the update, leaving prior messages intact.
 
-This does not run a keyword search for the question or follow links in the index. Each index is limited to 8 KiB and 200 lines; the model decides whether to read note contents. Missing or blank indexes are not injected. Read failures produce an error notice and skip that injection without blocking the foreground task.
+Pi sends the text to the model as user-role context, but stores it as a custom message, not user input. It does not count toward dreaming or appear in foreground history searches. Dreaming treats these copies as references, not independent evidence. Pi controls persistence, branching and compaction. Ordinary follow-ups leave the prefix in place, but provider cache hits are not guaranteed.
 
-Temporary indexes are not appended to the persistent session, do not replace the system prompt, and do not change compaction. The next request reads the current files again, so the model can see intervening revisions. Project and global indexes are both reference material. There is no automatic rule that the project overrides the global scope, and the program does not resolve contradictions for the model.
+Tool continuations and queued input within a running Agent do not themselves trigger a refresh. If compaction drops an index, the next `before_agent_start` restores it. Use `memory_read` or `memory_search` for current files at any time. Each index is limited to 8 KiB and 200 lines. Recall does not search by keyword, follow links, replace the system prompt or give one scope priority over the other.
+
+The `context` hook only filters saved recall messages out of ordinary model requests when recall is disabled or the project is untrusted. This does not erase session files or redact summaries.
 
 ### The model follows clues to notes or searches explicitly
 
@@ -69,7 +68,7 @@ When it knows a path, the model calls `memory_read`. When the index is incomplet
 
 Search scans paths and contents of active Markdown files. It does not search `.history/` or raw sessions. English query terms are extracted as words. Consecutive Han characters and Japanese kana use adjacent bigrams, with single-character fragments retained. Each distinct term scores 4 points for a path match and 1 point for a content match; repeated occurrences do not add points. Ties are sorted by path, then scope. A query with no effective terms lists paths.
 
-Search returns paths, hashes, and excerpts. The read tool returns content and the hash of the complete file. Longer content is first selected by line range, then paginated by Unicode code point, with at most 8 KiB of `content` per page. See the [tool reference](tools.md#memory_read) for the full protocol. These results enter the foreground session like other tool results and have a different lifecycle from the temporary indexes.
+Search returns paths, hashes, and excerpts. The read tool returns content and the hash of the complete file. Longer content is first selected by line range, then paginated by Unicode code point, with at most 8 KiB of `content` per page. See the [tool reference](tools.md#memory_read) for the full protocol. These results enter the foreground session like other tool results.
 
 ### The model can look up same-project session history
 

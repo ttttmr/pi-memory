@@ -3,14 +3,14 @@ import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import {
-  SessionManager, type ContextEvent, type ExtensionAPI, type ExtensionContext, type ToolDefinition,
+  SessionManager, type BeforeAgentStartEventResult, type ExtensionAPI, type ExtensionContext, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { createMemoryTestDirectory } from "../test/memory-fixtures.ts";
 import piMemoryExtension from "./memory-extension.ts";
 import { claimMemoryDream, finishMemoryDream, readMemorySchedule } from "./memory-schedule.ts";
 import { archiveMemoryNote, createMemoryStoreHandle, listMemoryNotes, readMemoryNote, writeMemoryNote } from "./memory-store.ts";
 
-test("synthetic detached-worker seam preserves cross-session evidence, correction history, merging and ephemeral recall", async (testCtx) => {
+test("synthetic detached-worker seam preserves cross-session evidence, correction history, merging and persisted recall", async (testCtx) => {
   const directory = await createMemoryTestDirectory(testCtx);
   const cwd = join(directory, "project");
   const config = join(directory, "isolated-config");
@@ -80,8 +80,9 @@ test("synthetic detached-worker seam preserves cross-session evidence, correctio
     return {
       tools,
       async event(name: string, event = {}) { await handlers.get(name)?.(event, ctx); },
-      async recall(messages: ContextEvent["messages"]) {
-        return await handlers.get("context")!({ messages }, ctx) as { messages: ContextEvent["messages"] };
+      async recall() {
+        const result = await handlers.get("before_agent_start")!({ messageType: "user" }, ctx) as BeforeAgentStartEventResult | undefined;
+        return result?.message;
       },
     };
   }
@@ -116,18 +117,26 @@ test("synthetic detached-worker seam preserves cross-session evidence, correctio
     assert.equal(snapshots.length, 1);
     assert.equal(await readFile(join(history, snapshots[0]), "utf8"), original);
   }
-  const fresh = runtime(SessionManager.inMemory(cwd));
+  const sessions = join(directory, "isolated-sessions");
+  const manager = SessionManager.create(cwd, sessions);
+  const fresh = runtime(manager);
   await fresh.event("session_start");
-  const messages: ContextEvent["messages"] = [{ role: "user", content: "Unrelated question", timestamp: 100 }];
-  const recalled = await fresh.recall(messages);
-  assert.equal(messages.length, 1);
-  assert.equal(recalled.messages.length, 2);
-  assert.ok(JSON.stringify(recalled.messages[0]).includes("notes/cache.md"));
-  assert.ok(!JSON.stringify(recalled.messages).includes(corrected));
-  assert.equal((await fresh.recall(recalled.messages)).messages.length, 2);
+  const recalled = await fresh.recall();
+  assert.ok(recalled);
+  assert.match(String(recalled.content), /notes\/cache.md/);
+  assert.ok(!String(recalled.content).includes(corrected));
+  manager.appendMessage({ role: "user", content: "Unrelated question", timestamp: 100 });
+  manager.appendCustomMessageEntry(recalled.customType, recalled.content, recalled.display, recalled.details);
+  await fresh.event("agent_settled");
+  assert.equal((await readMemorySchedule(handle)).observedTurns, 51, "Recall is not an actual user message");
+  await fresh.event("session_shutdown", { reason: "resume" });
+  const resumed = runtime(SessionManager.open(manager.getSessionFile()!, sessions));
+  await resumed.event("session_start");
+  assert.equal(await resumed.recall(), undefined, "A restored index needs no duplicate");
+
   assert.equal(await readFile(sourceFile, "utf8"), sourceBytes);
   assert.deepEqual(first.getEntries(), firstEntries);
   assert.deepEqual(second.getEntries(), secondEntries);
   assert.deepEqual(await readdir(config), ["pi-memory-local-map.json"]);
-  await fresh.event("session_shutdown", { reason: "quit" });
+  await resumed.event("session_shutdown", { reason: "quit" });
 });

@@ -76,6 +76,8 @@ pi --pi-memory-no-recall --pi-memory-no-dream
 
 Startup flags apply to the current running instance and are not saved. Restart Pi without the corresponding disable flag to restore a feature. There are no runtime toggle or manual maintenance commands.
 
+Pi saves recalled indexes as hidden custom messages in the session. They can travel with a copied session file and may appear in summaries. With the extension loaded, `--pi-memory-no-recall` skips new updates and filters those messages from ordinary model requests. It does not remove stored copies or summaries.
+
 Disabling recall does not disable maintenance or prevent the agent from explicitly reading and writing memory. New actual user messages are still counted while automatic maintenance is disabled and can be processed after it is enabled again.
 
 You can keep chatting, navigate the session tree, switch sessions, reload extensions, or quit Pi while maintenance runs. The detached Agent continues on its original project and can finish after the frontend exits; newer messages remain pending. Each run has a 30-minute wall-clock deadline from launch, enforced by a supervisor with a short cleanup grace before hard-killing the process group and captured descendants. This is best-effort cleanup, not containment of disowned processes or external work. Completed writes are not rolled back. There is no permanent daemon: work not yet launched waits for a later eligible frontend opportunity. A launch notification is not a success receipt.
@@ -110,6 +112,7 @@ Before backing up, ensure every writer has stopped, including detached maintenan
 | A nonempty `/memory` exits immediately in print mode | Use `/memory` inside an interactive Pi session. Pi 1.5.0 can dispose the command-generated request too early with `pi -p '/memory …'`; this one-shot form is not a supported save path. |
 | Project memory requires trust | Review the project first, then authorize it through Pi. Do not blindly trust an unfamiliar project. |
 | A note can be found but the agent did not use it | Ask the agent to search for and read that note. Automatic recall does not load every note body. |
+| The recalled index is out of date | Ask the agent to use `memory_read` on `MEMORY.md` in the relevant scope. Pi checks for updates at the next Agent run, not after every tool call. |
 | A global note cannot be read | Ask the agent to read the global scope explicitly rather than the current project's scope. |
 | Hash conflict | Have the agent reread and compare the new content, then merge or abandon the change. Do not force an overwrite. |
 | Memory lock conflict | Retry note writes after the writer finishes. Interaction counts stay queued in the current process and are retried after lock release without stealing the lock. If exit reports unsaved counts, do not treat them as persisted. Handle a crash-leftover lock manually only after confirming there is no writer. |
