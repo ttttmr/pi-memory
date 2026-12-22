@@ -151,12 +151,12 @@ export async function mutateMemoryScheduleData<T>(
   mutation: (
     data: unknown | null,
     context: { hasActiveMerge: () => Promise<boolean> },
-  ) => Promise<{ data: unknown; result: T }> | { data: unknown; result: T },
+  ) => Promise<{ data: unknown; result: T; reserveBytes?: number }> | { data: unknown; result: T; reserveBytes?: number },
   signal?: AbortSignal,
 ): Promise<T> {
   return withMemoryLock(handle, async () => {
     const current = await readMemoryScheduleData(handle);
-    const { data, result } = await mutation(current, {
+    const { data, result, reserveBytes = 0 } = await mutation(current, {
       hasActiveMerge: () => handle.scope === "project"
         ? hasActiveMergeLeaseAtDirectory(handle.directory)
         : Promise.resolve(false),
@@ -164,6 +164,9 @@ export async function mutateMemoryScheduleData<T>(
     const content = JSON.stringify(data);
     if (content === undefined || data === null) throw new Error("Memory schedule data must serialize to non-null JSON");
     if (Buffer.byteLength(content + "\n") > MAX_SCHEDULE_BYTES) throw new Error("Memory schedule data exceeds 1 MiB");
+    if (reserveBytes > 0 && Buffer.byteLength(content + "\n") + reserveBytes > MAX_SCHEDULE_BYTES) {
+      throw new Error("Memory schedule data would exceed 1 MiB with space reserved for the dream lease");
+    }
     if (content !== JSON.stringify(current)) {
       await atomicMemoryWrite(join(handle.directory, SCHEDULE_FILE), content + "\n", signal);
     }

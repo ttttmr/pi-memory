@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
-import { hasActiveMemoryDream, recordMemoryTurns } from "./memory-schedule.ts";
+import { hasActiveMemoryDream, pendingMemoryScheduleMessages, recordMemoryTurns } from "./memory-schedule.ts";
 import {
   archiveLegacyMemoryStore, discoverMatchingMemoryStores, hasActiveDreamLeaseAtDirectory,
   hasPrimaryMemoryStore, listMemoryNotesAtDirectory, memoryNotesFingerprint, mutateMemoryMergeData,
@@ -182,7 +182,7 @@ export async function claimMemoryMerge(
 /**
  * Finalize a merge lease. On failure, only releases the lease (leaving all legacy stores untouched).
  * On success, verifies each source's active-note fingerprint and atomically archives unchanged sources
- * into `<primary>/.merged-legacy/`, folding any unprocessed v2 schedule messages best-effort.
+ * into `<primary>/.merged-legacy/`, folding any unprocessed v2/v3 schedule messages best-effort.
  * Per-source archive errors defer only that source, and the lease is always released in `finally`.
  */
 export async function finishMemoryMerge(
@@ -429,34 +429,15 @@ export async function runMemoryMerge(
   }, dependencies);
 }
 
-/** Best-effort batch fold of unprocessed v2 user-message observations from an archived legacy store into primary. */
+/** Best-effort batch fold of unprocessed v2/v3 user-message observations from an archived legacy store into primary. */
 async function foldLegacyScheduleMessages(
   primaryHandle: MemoryStoreHandle,
   archivedDirectory: string,
   signal?: AbortSignal,
 ): Promise<number> {
   const data = await readMemoryScheduleDataAtDirectory(archivedDirectory);
-  if (!data || typeof data !== "object" || Array.isArray(data)) return 0;
-  const record = data as Record<string, unknown>;
-  if (record.version !== 2 || typeof record.processedTurns !== "number" ||
-      !Number.isSafeInteger(record.processedTurns) || record.processedTurns < 0 ||
-      !Array.isArray(record.messages)) {
-    return 0;
-  }
-  const turns: { sessionId: string; entryId: string; sessionFile?: string }[] = [];
-  for (const item of record.messages.slice(record.processedTurns)) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const msg = item as Record<string, unknown>;
-    if (typeof msg.sessionId !== "string" || typeof msg.entryId !== "string") continue;
-    turns.push({
-      sessionId: msg.sessionId,
-      entryId: msg.entryId,
-      ...(typeof msg.sessionFile === "string" ? { sessionFile: msg.sessionFile } : {}),
-    });
-  }
-  if (!turns.length) return 0;
   try {
-    return await recordMemoryTurns(primaryHandle, turns, signal);
+    return await recordMemoryTurns(primaryHandle, pendingMemoryScheduleMessages(data), signal);
   } catch {
     return 0;
   }

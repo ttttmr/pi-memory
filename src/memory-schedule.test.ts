@@ -6,7 +6,7 @@ import test from "node:test";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { createMemoryTestDirectory } from "../test/memory-fixtures.ts";
 import {
-  claimMemoryDream, finishMemoryDream, hasActiveMemoryDream, readMemorySchedule, recordMemoryTurn,
+  claimMemoryDream, finishMemoryDream, hasActiveMemoryDream, markProjectDreamLaunch, readMemorySchedule, recordMemoryTurn,
 } from "./memory-schedule.ts";
 import {
   createMemoryStoreHandle, listMemoryNotes, readMemoryNote, resolveMemoryProject, writeMemoryNote,
@@ -110,7 +110,7 @@ test("active dream lookup respects both raw and migrated legacy leases without w
   assert.equal(await readFile(schedulePath(handle), "utf8"), raw);
   await recordMemoryTurn(handle, { sessionId: "new", entryId: "user" });
   const migrated = await readFile(schedulePath(handle), "utf8");
-  assert.equal(JSON.parse(migrated).version, 2);
+  assert.equal(JSON.parse(migrated).version, 3);
   assert.equal(await hasActiveMemoryDream(handle), true);
   ctx.mock.timers.tick(330_000);
   assert.equal(await hasActiveMemoryDream(handle), false);
@@ -358,7 +358,7 @@ test("legacy completed-turn work migrates explicitly without counting it as user
   await finishMemoryDream(handle, retry, { success: true });
   assert.deepEqual(await readMemorySchedule(handle), { observedTurns: 2, processedTurns: 1, pendingTurns: 1, due: false });
   const persisted = JSON.parse(await readFile(schedulePath(handle), "utf8"));
-  assert.equal(persisted.version, 2);
+  assert.equal(persisted.version, 3);
   assert.equal(persisted.legacy, null);
   assert.equal(persisted.messages.length, 2, "Processed user IDs remain available for durable deduplication");
 });
@@ -393,4 +393,118 @@ test("native worktree project resolution leaves the Git marker and project files
   assert.equal(await readFile(join(worktree, ".git"), "utf8"), marker);
   assert.equal(await readFile(join(worktree, "src", "fixture.ts"), "utf8"), "// fixture\n");
   assert.deepEqual((await readdir(worktree)).sort(), [".git", "src"]);
+});
+
+test("near-full v2 schedule migrates without duplicating lease paths or forgetting processed IDs", async (ctx) => {
+  const handle = createMemoryStoreHandle(await createMemoryTestDirectory(ctx), "/fixture-project", "project");
+  await recordFixtureTurns(handle, 1);
+  const messages = Array.from({ length: 4500 }, (_, i) => ({
+    sessionId: "session-" + (i % 35), entryId: "entry-" + i, sessionFile: "/synthetic/" + "p".repeat(140) + "/" + (i % 35),
+  }));
+  const state = { version: 2, observedTurns: messages.length, processedTurns: messages.length - 64, messages, legacy: null, claim: null };
+  const target = 1024 * 1024 - 26;
+  const padding = target - Buffer.byteLength(JSON.stringify(state));
+  assert.ok(padding > 0);
+  for (let i = 0; i < padding; i += 3000) messages[i / 3000]!.sessionFile += "x".repeat(Math.min(3000, padding - i));
+  const original = JSON.stringify(state);
+  assert.equal(Buffer.byteLength(original), target);
+  await writeFile(schedulePath(handle), original);
+  assert.equal((await readMemorySchedule(handle)).pendingTurns, 64);
+  assert.equal(await readFile(schedulePath(handle), "utf8"), original);
+  const claim = await claimMemoryDream(handle, { ownerId: "runner" });
+  assert.ok(claim);
+  assert.equal(claim.sessions.length, 35);
+  const saved = await readFile(schedulePath(handle), "utf8");
+  assert.ok(saved.length < target / 2);
+  assert.equal(JSON.parse(saved).version, 3);
+  assert.equal(JSON.parse(saved).claim.sessions, undefined);
+  assert.equal(saved.split("/synthetic/").length - 1, 35);
+  const first = claim.sessions[0]!;
+  await recordMemoryTurn(handle, { sessionId: first.sessionId, entryId: "later", sessionFile: "/later.jsonl" });
+  await assert.rejects(finishMemoryDream(handle, { ...claim, sessions: [] }, { success: true }), /ownership mismatch/);
+  await finishMemoryDream(handle, claim, { success: true });
+  assert.equal((await recordMemoryTurn(handle, messages[0]!)).pendingTurns, 1);
+  assert.ok(!(await readFile(schedulePath(handle), "utf8")).includes("/synthetic/"));
+  await recordFixtureTurns(handle, 49, "other");
+  const next = await claimMemoryDream(handle, { ownerId: "next" });
+  assert.deepEqual(next?.sessions[0], { sessionId: first.sessionId, sessionFile: "/later.jsonl" });
+});
+
+test("project launch backoff survives new observations, expires, and clears after a successful retry", async (ctx) => {
+  ctx.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const handle = createMemoryStoreHandle(await createMemoryTestDirectory(ctx), "/fixture-project", "project");
+  await recordFixtureTurns(handle);
+  assert.deepEqual(await Promise.all([markProjectDreamLaunch(handle), markProjectDreamLaunch({ ...handle })]), [true, false]);
+  await recordMemoryTurn(handle, { sessionId: "next", entryId: "a" });
+  ctx.mock.timers.tick(599_999);
+  assert.equal(await markProjectDreamLaunch(handle), false);
+  assert.equal((await readMemorySchedule(handle)).pendingTurns, 51);
+  ctx.mock.timers.tick(1);
+  assert.equal(await markProjectDreamLaunch(handle), true);
+  const claim = await claimMemoryDream(handle, { ownerId: "worker" });
+  assert.ok(claim, "The frontend launch mark must not block the worker");
+  ctx.mock.timers.tick(600_000);
+  assert.equal(await markProjectDreamLaunch(handle), false, "Lease outlives launch mark");
+  await finishMemoryDream(handle, claim, { success: false });
+  assert.equal(await markProjectDreamLaunch(handle), false);
+  ctx.mock.timers.tick(600_000);
+  assert.equal(await markProjectDreamLaunch(handle), true);
+  const retry = await claimMemoryDream(handle, { ownerId: "retry" });
+  assert.ok(retry);
+  await recordFixtureTurns(handle, 50, "future");
+  await finishMemoryDream(handle, retry, { success: true });
+  assert.equal(await markProjectDreamLaunch(handle), true, "Newly due work need not wait after success");
+});
+
+test("a v2 worker retains a readable lease during upgrade and corrupt schedules are never migrated", async (ctx) => {
+  const handle = createMemoryStoreHandle(await createMemoryTestDirectory(ctx), "/fixture-project", "project");
+  await recordFixtureTurns(handle, 1);
+  const claim = { ownerId: "v2", token: "00000000-0000-4000-8000-000000000000", generation: 50,
+    expiresAt: Date.now() + 1_830_000, sessions: [{ sessionId: "old", sessionFile: "/old" }] };
+  const messages = Array.from({ length: 50 }, (_, i) => ({ ...claim.sessions[0], entryId: String(i) }));
+  const v2 = { version: 2, observedTurns: 50, processedTurns: 0, messages, legacy: null, claim };
+  const file = schedulePath(handle);
+  await writeFile(file, JSON.stringify(v2));
+  await recordMemoryTurn(handle, { sessionId: "old", entryId: "later", sessionFile: "/new" });
+  const live = JSON.parse(await readFile(file, "utf8"));
+  assert.equal(live.version, 2);
+  assert.deepEqual(live.claim, claim);
+  assert.equal(await claimMemoryDream(handle, { ownerId: "other" }), null);
+  await finishMemoryDream(handle, claim, { success: true });
+  const v3 = JSON.parse(await readFile(file, "utf8"));
+  assert.equal(v3.version, 3);
+  assert.equal(v3.processedTurns, 50);
+  assert.equal(v3.messages.at(-1)[2], "/new");
+  for (const invalid of [
+    { ...v2, messages: [{ ...messages[0], extra: true }, ...messages.slice(1)] },
+    { ...v2, messages: [messages[1], ...messages.slice(1)] },
+    { ...v3, retryAfter: -1 }, { ...v3, sessionIds: ["old", "old"] }, { ...v3, sessionIds: [] },
+    { ...v3, messages: [[0, "0", 1], ...v3.messages.slice(1)] }, { ...v3, claim },
+    { ...v3, messages: [v3.messages[1], ...v3.messages.slice(1)] },
+  ]) {
+    const raw = JSON.stringify(invalid);
+    await writeFile(file, raw);
+    await assert.rejects(recordMemoryTurn(handle, { sessionId: "s", entryId: "t" }), /corrupt/);
+    assert.equal(await readFile(file, "utf8"), raw);
+  }
+});
+
+test("observations leave enough space for a standard worker lease at the v3 byte limit", async (ctx) => {
+  const handle = createMemoryStoreHandle(await createMemoryTestDirectory(ctx), "/fixture-project", "project");
+  await recordFixtureTurns(handle, 1);
+  const file = schedulePath(handle);
+  const state = { version: 3, retryAfter: 0, observedTurns: 260, processedTurns: 210, sessionIds: ["s"],
+    messages: Array.from({ length: 260 }, (_, i) => [0, String(i) + "x".repeat(4000)]), legacy: null, claim: null };
+  const padding = 1024 * 1024 - 257 - Buffer.byteLength(JSON.stringify(state));
+  for (let i = 0; i < padding; i += 80) state.messages[i / 80]![1] += "x".repeat(Math.min(80, padding - i));
+  const raw = JSON.stringify(state) + "\n";
+  assert.equal(Buffer.byteLength(raw), 1024 * 1024 - 256);
+  await writeFile(file, raw);
+  await assert.rejects(recordMemoryTurn(handle, { sessionId: "s", entryId: "t" }), /reserved/);
+  assert.equal(await readFile(file, "utf8"), raw);
+  assert.equal(await markProjectDreamLaunch(handle), true);
+  const claim = await claimMemoryDream(handle, { ownerId: "a".repeat(36) });
+  assert.ok(claim);
+  await finishMemoryDream(handle, claim, { success: true });
+  assert.equal((await readMemorySchedule(handle)).pendingTurns, 0);
 });

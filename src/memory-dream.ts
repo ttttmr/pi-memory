@@ -1,7 +1,7 @@
 import { isAbsolute, join } from "node:path";
 import { isGlobalMemoryDreamDue, markGlobalMemoryDreamLaunch } from "./memory-global-schedule.ts";
 import { hasActiveMemoryMerge } from "./memory-merge.ts";
-import { hasActiveMemoryDream, readMemorySchedule } from "./memory-schedule.ts";
+import { hasActiveMemoryDream, markProjectDreamLaunch, readMemorySchedule } from "./memory-schedule.ts";
 import type { MemoryStoreHandle } from "./memory-store.ts";
 import {
   launchDetachedMemoryWorker, MEMORY_WORKER_TIMEOUT_MS, type MemoryWorkerLaunchDependencies,
@@ -44,14 +44,14 @@ export async function runMemoryDream(
     // The launch mark makes every frontend back off, so failed launches are not retried on each turn.
     if (!await isGlobalMemoryDreamDue(options.handle) || !await markGlobalMemoryDreamLaunch(options.handle)) return "";
   } else if (!(await readMemorySchedule(options.handle)).due ||
-      await hasActiveMemoryDream(options.handle) ||
-      await hasActiveMemoryMerge(options.handle)) {
+      await hasActiveMemoryDream(options.handle) || await hasActiveMemoryMerge(options.handle)) {
     return "";
   }
   const workerCwd = global ? undefined : (options.workerCwd ?? (isAbsolute(options.handle.identity) ? options.handle.identity : undefined));
   if (!global && (!workerCwd || !isAbsolute(workerCwd))) {
     throw new Error("Memory dream requires an absolute project working directory");
   }
+  if (!global && !await markProjectDreamLaunch(options.handle)) return "";
   const serializedHandle: MemoryStoreHandle = {
     directory: options.handle.directory,
     path: options.handle.path,

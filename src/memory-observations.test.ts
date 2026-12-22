@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { createMemoryTestDirectory } from "../test/memory-fixtures.ts";
 import { createMemoryObservationQueue, type MemoryObservationTurn } from "./memory-observations.ts";
-import { readMemorySchedule, recordMemoryTurn } from "./memory-schedule.ts";
+import { pendingMemoryScheduleMessages, readMemorySchedule, recordMemoryTurn } from "./memory-schedule.ts";
 import { createMemoryStoreHandle, type MemoryStoreHandle, type MemoryStoreLockedError } from "./memory-store.ts";
 
 function deferred() {
@@ -73,7 +73,7 @@ test("queued observations preserve the original session file through deferred lo
   await queue.flush();
   assert.deepEqual(recorded, [{ sessionId: "original-session", entryId: "user-message", sessionFile: "/synthetic/original.jsonl" }]);
   const state = JSON.parse(await readFile(join(handle.directory, ".dream-state.json"), "utf8"));
-  assert.equal(state.messages[0].sessionFile, "/synthetic/original.jsonl");
+  assert.equal(pendingMemoryScheduleMessages(state)[0]!.sessionFile, "/synthetic/original.jsonl");
 });
 
 test("different projects flush independently and close returns pending without waiting for a stale lock", async (ctx) => {

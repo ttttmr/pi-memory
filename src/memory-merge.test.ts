@@ -15,7 +15,7 @@ import {
 import {
   defaultLocalMemoryMapPath, legacyProjectDirectoryName, resolveMemoryProjectDetails,
 } from "./memory-project.ts";
-import { claimMemoryDream, readMemorySchedule, recordMemoryTurn } from "./memory-schedule.ts";
+import { claimMemoryDream, pendingMemoryScheduleMessages, readMemorySchedule, recordMemoryTurn } from "./memory-schedule.ts";
 import {
   createMemoryStoreHandle, listMemoryNotes, readMemoryNote, resolveMemoryProjectHandle, writeMemoryNote,
 } from "./memory-store.ts";
@@ -412,17 +412,13 @@ test("finishMemoryMerge defers a corrupt source without skipping healthy sibling
     await writeFile(join(dir, ".identity.json"), JSON.stringify({ identity: id, scope: "project" }) + "\n");
     await writeFile(join(dir, "note.md"), note);
   }
-  // Seed multiple unprocessed v2 messages in the healthy legacy store to exercise batch schedule folding.
+  // Seed multiple unprocessed v3 messages in the healthy legacy store to exercise batch schedule folding.
   const goodHandle = createMemoryStoreHandle(root, wtGood, "project");
   await writeFile(join(goodDir, ".dream-state.json"), JSON.stringify({
-    version: 2,
+    version: 3, sessionIds: ["s-old"], retryAfter: 0,
     observedTurns: 3,
     processedTurns: 1,
-    messages: [
-      { sessionId: "s-old", entryId: "e-0" },
-      { sessionId: "s-old", entryId: "e-1" },
-      { sessionId: "s-old", entryId: "e-2" },
-    ],
+    messages: [[0, "e-0"], [0, "e-1"], [0, "e-2", "/synthetic/fold.jsonl"]],
     legacy: null,
     claim: null,
   }) + "\n");
@@ -442,7 +438,9 @@ test("finishMemoryMerge defers a corrupt source without skipping healthy sibling
   assert.equal(result.deferred[0]?.directory, badDir);
   assert.equal(result.deferred[0]?.reason, "error");
   assert.equal(await hasActiveMemoryMerge(handle), false, "Merge lease must be released despite per-source error");
-  assert.equal((await readMemorySchedule(handle)).pendingTurns, 2, "Unprocessed v2 messages folded in one batch");
+  assert.equal((await readMemorySchedule(handle)).pendingTurns, 2, "Unprocessed v3 messages folded in one batch");
+  const folded = JSON.parse(await readFile(join(handle.directory, ".dream-state.json"), "utf8"));
+  assert.equal(pendingMemoryScheduleMessages(folded)[1]?.sessionFile, "/synthetic/fold.jsonl");
 });
 
 test("agent_settled promotes a sole sibling clone zero-LLM before enqueueing turn observations", async (ctx) => {

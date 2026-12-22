@@ -121,7 +121,8 @@ PI_MEMORY_DIR=/absolute/path/to/memory \
 | 本机路径映射损坏 | 检查并修复或显式删除 `getAgentDir()/pi-memory-local-map.json`；删除映射文件不会删除任何 Markdown 笔记 |
 | 容量或历史上限 | 先停止写入并备份，再按[存储限制](design.zh-CN.md#归档与容量)处理；归档也需要历史空间 |
 | 全局整理没启动 | 需要在受信任的前台开启自动整理，全局至少有 3 个 Markdown 文件，并满足 7 天/30 天和 6 小时退避条件。查看 `global/.dream-state.json` 和 `global/.dream-runs/` |
-| 自动整理没启动 | 检查启动参数、项目权限与当前模型；同项目需累计 50 条尚未处理的实际用户消息，或存在到期的迁移 legacy 工作；启动时已有历史不计数。检查 `.dream-state.json` 与 `.dream-runs/`，有效项目租约会阻止重复启动。退出期间未启动的工作等待，已运行的 worker 可以继续 |
+| 项目整理提示 `Memory schedule data exceeds 1 MiB` | 先备份记忆库，再更新并重载共用该库的所有前台。下次成功写入调度文件时会自动压缩 v2 记录。旧版无法读取 v3。不要删除调度文件，其中有待处理工作和去重 ID。若仍报错，检查[调度上限](design.zh-CN.md#按项目累计实际用户消息) |
+| 自动整理没启动 | 检查启动参数、项目权限与当前模型；同项目需累计 50 条尚未处理的实际用户消息，或存在到期的迁移 legacy 工作；启动时已有历史不计数。检查 `.dream-state.json` 与 `.dream-runs/`，有效项目租约会阻止重复启动。启动或 worker 失败后，等 10 分钟再通过符合条件的前台交互触发。退出期间未启动的工作等待，已运行的 worker 可以继续 |
 | 整理失败或超时 | 查看运行的 `status.json`、`supervisor.log` 和原生会话；错误为 `model-request limit` 表示触及 250 次请求上限，通常是陷入了循环。检查模型可用性与正常 worker 配置。启动成功不表示已完成；失败保留待处理工作，已完成写入仍保留 |
 
 ## 隐私与使用注意

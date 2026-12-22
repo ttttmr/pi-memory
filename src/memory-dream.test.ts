@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { watch } from "node:fs";
-import { mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
+import { mkdirSync, watch } from "node:fs";
+import { mkdir, readFile, readdir, rmdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { type TestContext } from "node:test";
@@ -259,12 +259,13 @@ test("isolated CLI claim-lock failure starts no unassigned model request", { tim
   const trace = join(h.directory, "trace.jsonl");
   testEnvironment(ctx, { PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0", JITI_FS_CACHE: "false",
     PI_MEMORY_TEST_TRACE: trace, PI_MEMORY_TEST_SOURCE: h.source });
-  await mkdir(`${h.options.handle.directory}.lock`);
   let exited!: Promise<void>;
   const receipt = await runMemoryDream(h.options, { cliPath,
     cliArgs: ["--offline", "--approve", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates",
       "--no-context-files", "--no-session", "-e", join(packageRoot, "test/memory-dream-provider.ts")],
     spawn(command, args, options) {
+      // Compete after the frontend's launch mark, before the worker claims the batch.
+      mkdirSync(`${h.options.handle.directory}.lock`);
       const child = spawn(command, args, options);
       exited = new Promise((resolve) => { child.once("exit", () => resolve()); });
       return child;
@@ -276,6 +277,8 @@ test("isolated CLI claim-lock failure starts no unassigned model request", { tim
   await exited;
   assert.equal(status.state, "failed");
   await assert.rejects(readFile(trace), { code: "ENOENT" }, "No provider request may run without a successful claim");
+  await rmdir(`${h.options.handle.directory}.lock`);
+  assert.equal(await runMemoryDream(h.options), "", "A failed claim cannot start another worker on the next turn");
   assert.equal((await readMemorySchedule(h.options.handle)).pendingTurns, 50);
 });
 

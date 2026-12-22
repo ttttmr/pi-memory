@@ -8,6 +8,9 @@ const DREAM_USER_MESSAGE_THRESHOLD = 50;
 // Cover the thirty-minute worker timeout plus setup and cleanup.
 const DREAM_LEASE_MILLISECONDS = 1_830_000;
 const MAX_SCHEDULE_SESSIONS = 1000;
+// Includes a UUID owner, token, generation, expiry and the launch backoff timestamp.
+const DREAM_LEASE_RESERVE_BYTES = 256;
+const DREAM_RETRY_MS = 10 * 60 * 1000;
 
 /** Project-wide counters count actual user messages, not completed assistant turns. */
 export interface MemoryScheduleSnapshot {
@@ -33,15 +36,15 @@ export interface MemoryDreamClaim {
   sessions: MemoryDreamSession[];
 }
 
-type LegacyClaim = Omit<MemoryDreamClaim, "sessions">;
+type DreamLease = Omit<MemoryDreamClaim, "sessions">;
 interface LegacyScheduleState {
   observedTurns: number;
   processedTurns: number;
   sessions: { sessionId: string; entryId: string }[];
-  claim: LegacyClaim | null;
+  claim: DreamLease | null;
 }
 interface MemoryScheduleState {
-  version: 2;
+  retryAfter: number;
   observedTurns: number;
   processedTurns: number;
   messages: (MemoryDreamSession & { entryId: string })[];
@@ -131,6 +134,29 @@ export async function hasActiveMemoryDream(handle: MemoryStoreHandle): Promise<b
     (state.legacy?.claim && state.legacy.claim.expiresAt > now));
 }
 
+/** Reserve one automatic launch across frontends. This is not a lease: only the worker claims work. */
+export async function markProjectDreamLaunch(handle: MemoryStoreHandle): Promise<boolean> {
+  requireProjectSchedule(handle);
+  return mutateMemorySchedule(handle, async (state, context) => {
+    const now = Date.now();
+    if (!scheduleSnapshot(state).due || state.retryAfter > now || (state.claim && state.claim.expiresAt > now) ||
+        (state.legacy?.claim && state.legacy.claim.expiresAt > now) || await context.hasActiveMerge()) return false;
+    state.retryAfter = now + DREAM_RETRY_MS;
+    return true;
+  });
+}
+
+function dreamBatchSessions(state: MemoryScheduleState, generation: number): MemoryDreamSession[] {
+  const sessions = new Map<string, MemoryDreamSession>();
+  if (state.legacy && state.legacy.observedTurns > state.legacy.processedTurns) {
+    for (const session of state.legacy.sessions) sessions.set(session.sessionId, { sessionId: session.sessionId });
+  }
+  for (const message of state.messages.slice(state.processedTurns, generation)) {
+    sessions.set(message.sessionId, { sessionId: message.sessionId, ...(message.sessionFile ? { sessionFile: message.sessionFile } : {}) });
+  }
+  return [...sessions.values()];
+}
+
 /** Atomically lease fifty pending user messages (or explicitly preserved legacy work). */
 export async function claimMemoryDream(
   handle: MemoryStoreHandle,
@@ -144,16 +170,9 @@ export async function claimMemoryDream(
     if ((state.claim && state.claim.expiresAt > now) || (state.legacy?.claim && state.legacy.claim.expiresAt > now)) return null;
     if (await context.hasActiveMerge()) return null;
     if (!scheduleSnapshot(state).due) return null;
-    const sessions = new Map<string, MemoryDreamSession>();
-    if (state.legacy && state.legacy.observedTurns > state.legacy.processedTurns) {
-      for (const session of state.legacy.sessions) sessions.set(session.sessionId, { sessionId: session.sessionId });
-    }
-    for (const message of state.messages.slice(state.processedTurns)) {
-      sessions.set(message.sessionId, { sessionId: message.sessionId, ...(message.sessionFile ? { sessionFile: message.sessionFile } : {}) });
-    }
     const claim: MemoryDreamClaim = {
       ownerId: options.ownerId, token: randomUUID(), generation: state.observedTurns,
-      expiresAt: now + DREAM_LEASE_MILLISECONDS, sessions: [...sessions.values()],
+      expiresAt: now + DREAM_LEASE_MILLISECONDS, sessions: dreamBatchSessions(state, state.observedTurns),
     };
     state.claim = claim;
     return structuredClone(claim);
@@ -181,6 +200,9 @@ export async function finishMemoryDream(
     if (outcome.success) {
       state.processedTurns = Math.max(state.processedTurns, claim.generation);
       state.legacy = null;
+      state.retryAfter = 0;
+    } else {
+      state.retryAfter = Date.now() + DREAM_RETRY_MS;
     }
     state.claim = null;
   }, signal);
@@ -207,38 +229,108 @@ function mutateMemorySchedule<T>(
 ): Promise<T> {
   return withFileMutationQueue(handle.path, () => mutateMemoryScheduleData(handle, async (data, context) => {
     const state = parseMemorySchedule(data);
-    return { data: state, result: await mutation(state, context) };
+    // A running v2 worker must still be able to read and acknowledge its lease after a frontend upgrade.
+    const oldClaim = data && typeof data === "object" && "version" in data && data.version === 2 ? state.claim : null;
+    const observed = state.observedTurns;
+    const result = await mutation(state, context);
+    if (oldClaim && oldClaim === state.claim && oldClaim.expiresAt > Date.now()) {
+      const { retryAfter, ...v2 } = state;
+      return { data: { version: 2, ...v2 }, result };
+    }
+    const reserveBytes = state.observedTurns > observed ? DREAM_LEASE_RESERVE_BYTES : 0;
+    return { data: encodeMemorySchedule(state), result, reserveBytes };
   }, signal));
 }
 
 function emptyMemorySchedule(): MemoryScheduleState {
-  return { version: 2, observedTurns: 0, processedTurns: 0, messages: [], legacy: null, claim: null };
+  return { retryAfter: 0, observedTurns: 0, processedTurns: 0, messages: [], legacy: null, claim: null };
+}
+
+// Keep one path on the last message of each session in a batch, matching dreamBatchSessions.
+// Messages arriving during a lease must not change the original worker's captured paths.
+function encodeMemorySchedule(state: MemoryScheduleState) {
+  const sessionIds = new Map<string, number>();
+  const messages: [number, string, string?][] = [];
+  const last = new Map<string, number>();
+  for (const [index, message] of state.messages.entries()) {
+    if (index === state.claim?.generation) last.clear();
+    const { sessionId, entryId, sessionFile } = message;
+    if (!sessionIds.has(sessionId)) sessionIds.set(sessionId, sessionIds.size);
+    const row: [number, string, string?] = [sessionIds.get(sessionId)!, entryId];
+    messages.push(row);
+    if (index < state.processedTurns) continue;
+    const previous = last.get(sessionId);
+    if (previous !== undefined) messages[previous]!.length = 2;
+    if (sessionFile) row.push(sessionFile);
+    last.set(sessionId, index);
+  }
+  const { claim, ...rest } = state;
+  const lease = claim && { ownerId: claim.ownerId, token: claim.token, generation: claim.generation, expiresAt: claim.expiresAt };
+  return { version: 3, ...rest, sessionIds: [...sessionIds.keys()], messages, claim: lease };
+}
+
+/** Decode archived schedules through the same validation as live project schedules, without writing either. */
+export function pendingMemoryScheduleMessages(data: unknown): MemoryScheduleState["messages"] {
+  const state = parseMemorySchedule(data);
+  return state.messages.slice(state.processedTurns);
 }
 
 function parseMemorySchedule(data: unknown): MemoryScheduleState {
   if (data === null) return emptyMemorySchedule();
   if (isLegacySchedule(data)) return { ...emptyMemorySchedule(), legacy: structuredClone(data) };
-  if (!hasScheduleKeys(data, ["version", "observedTurns", "processedTurns", "messages", "legacy", "claim"]) ||
-      data.version !== 2 || !isScheduleCounter(data.observedTurns) || !isScheduleCounter(data.processedTurns) ||
+  const keys = ["version", "observedTurns", "processedTurns", "messages", "legacy", "claim"];
+  const compact = hasScheduleKeys(data, [...keys, "sessionIds", "retryAfter"]) && data.version === 3;
+  if (!(compact || (hasScheduleKeys(data, keys) && data.version === 2)) ||
+      !isScheduleCounter(data.observedTurns) || !isScheduleCounter(data.processedTurns) ||
       data.processedTurns > data.observedTurns || !Array.isArray(data.messages) || data.messages.length !== data.observedTurns ||
-      (data.legacy !== null && !isLegacySchedule(data.legacy)) ||
-      (data.claim !== null && (!isMemoryDreamClaim(data.claim) || data.claim.generation > data.observedTurns ||
-        data.claim.generation < data.processedTurns))) {
+      (data.legacy !== null && !isLegacySchedule(data.legacy))) {
     throw new Error("Memory schedule state is corrupt or has unknown fields; repair explicitly without discarding pending work");
   }
-  const seen = new Set<string>();
-  const sessions = new Set<string>();
-  for (const message of data.messages) {
-    if (!isSessionReference(message, ["entryId"]) || !isScheduleIdentifier(message.entryId)) {
-      throw new Error("Memory schedule user message state is corrupt; repair explicitly without discarding pending work");
-    }
-    const id = JSON.stringify([message.sessionId, message.entryId]);
-    if (seen.has(id)) throw new Error("Memory schedule duplicate user message state is corrupt");
-    seen.add(id);
-    sessions.add(message.sessionId);
+  const state: MemoryScheduleState = { ...emptyMemorySchedule(), observedTurns: data.observedTurns,
+    processedTurns: data.processedTurns, legacy: data.legacy };
+  let sessionIds: string[] | undefined;
+  if (compact) {
+    if (!Array.isArray(data.sessionIds) || data.sessionIds.length > MAX_SCHEDULE_SESSIONS ||
+        !data.sessionIds.every(isScheduleIdentifier) || new Set(data.sessionIds).size !== data.sessionIds.length ||
+        !isScheduleCounter(data.retryAfter)) throw new Error("Memory schedule session table or retry time is corrupt");
+    sessionIds = data.sessionIds;
+    state.retryAfter = data.retryAfter;
   }
-  if (sessions.size > MAX_SCHEDULE_SESSIONS) throw new Error("Memory schedule session state exceeds 1000 sessions");
-  return structuredClone(data) as unknown as MemoryScheduleState;
+  const seen = new Map<string, Set<string>>();
+  for (const row of data.messages) {
+    let message: MemoryScheduleState["messages"][number];
+    if (sessionIds) {
+      if (!Array.isArray(row) || (row.length !== 2 && row.length !== 3) || !isScheduleCounter(row[0]) ||
+          row[0] >= sessionIds.length || !isScheduleIdentifier(row[1]) || (row.length === 3 && !isScheduleIdentifier(row[2]))) {
+        throw new Error("Memory schedule compact user message state is corrupt");
+      }
+      message = { sessionId: sessionIds[row[0]]!, entryId: row[1], ...(row.length === 3 ? { sessionFile: row[2] } : {}) };
+    } else {
+      if (!isSessionReference(row, ["entryId"]) || !isScheduleIdentifier(row.entryId)) {
+        throw new Error("Memory schedule user message state is corrupt; repair explicitly without discarding pending work");
+      }
+      message = { ...row, entryId: row.entryId };
+    }
+    const entries = seen.get(message.sessionId) ?? new Set<string>();
+    if (entries.has(message.entryId)) throw new Error("Memory schedule duplicate user message state is corrupt");
+    entries.add(message.entryId);
+    seen.set(message.sessionId, entries);
+    state.messages.push(message);
+  }
+  if (seen.size > MAX_SCHEDULE_SESSIONS || (sessionIds && seen.size !== sessionIds.length)) {
+    throw new Error("Memory schedule session count is invalid");
+  }
+  if (data.claim !== null) {
+    if (compact && isDreamLease(data.claim)) {
+      state.claim = { ...data.claim, sessions: dreamBatchSessions(state, data.claim.generation) };
+    } else if (!compact && isMemoryDreamClaim(data.claim)) {
+      state.claim = data.claim;
+    }
+    if (!state.claim || state.claim.generation > state.observedTurns || state.claim.generation < state.processedTurns) {
+      throw new Error("Memory schedule claim is corrupt; repair explicitly without discarding pending work");
+    }
+  }
+  return state;
 }
 
 function isLegacySchedule(data: unknown): data is LegacyScheduleState {
@@ -247,7 +339,7 @@ function isLegacySchedule(data: unknown): data is LegacyScheduleState {
       data.processedTurns > data.observedTurns || !Array.isArray(data.sessions) ||
       data.sessions.length > MAX_SCHEDULE_SESSIONS || data.sessions.length > data.observedTurns ||
       (data.observedTurns > 0 && data.sessions.length === 0) ||
-      (data.claim !== null && (!isLegacyClaim(data.claim) || data.claim.generation > data.observedTurns || data.claim.generation < data.processedTurns))) return false;
+      (data.claim !== null && (!isDreamLease(data.claim) || data.claim.generation > data.observedTurns || data.claim.generation < data.processedTurns))) return false;
   const seen = new Set<string>();
   for (const session of data.sessions) {
     if (!hasScheduleKeys(session, ["sessionId", "entryId"]) || !isScheduleIdentifier(session.sessionId) ||
@@ -278,7 +370,7 @@ function isScheduleCounter(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function isLegacyClaim(value: unknown): value is LegacyClaim {
+function isDreamLease(value: unknown): value is DreamLease {
   return hasScheduleKeys(value, ["ownerId", "token", "generation", "expiresAt"]) && validClaimFields(value);
 }
 

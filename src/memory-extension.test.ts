@@ -13,7 +13,7 @@ import { createMemoryTestDirectory, memoryTestContent } from "../test/memory-fix
 import piMemoryExtension from "./memory-extension.ts";
 import type { runMemoryDream } from "./memory-dream.ts";
 import { createMemoryObservationQueue, type MemoryObservationQueue } from "./memory-observations.ts";
-import { readMemorySchedule } from "./memory-schedule.ts";
+import { pendingMemoryScheduleMessages, readMemorySchedule } from "./memory-schedule.ts";
 import { createMemoryStoreHandle, listMemoryNotes, readMemoryNote } from "./memory-store.ts";
 
 type MockHandler = (event: unknown, ctx: ExtensionContext) => unknown;
@@ -353,8 +353,10 @@ test("project user-message totals persist across sessions and launch without fro
   assert.equal((await readMemorySchedule(h.handle)).pendingTurns, 50, "Only the worker may mark work complete");
   assert.equal((await listMemoryNotes(h.handle)).length, 0);
   const state = JSON.parse(await readFile(join(h.handle.directory, ".dream-state.json"), "utf8"));
-  assert.equal(new Set(state.messages.map((message: { sessionId: string }) => message.sessionId)).size, 2);
-  assert.ok(state.messages.every((message: { sessionFile: string }) => message.sessionFile.endsWith(".jsonl")));
+  const pending = pendingMemoryScheduleMessages(state);
+  const paths = new Map(pending.map(({ sessionId, sessionFile }) => [sessionId, sessionFile]));
+  assert.equal(paths.size, 2);
+  assert.ok([...paths.values()].every((path) => path?.endsWith(".jsonl")));
 });
 
 test("dream status notifications follow launch, survive replacement and stop on quit without acknowledging work", async (testCtx) => {
@@ -608,7 +610,7 @@ test("same-session reload shares FIFO observations and user-message deduplicatio
   assert.equal((await readMemorySchedule(h.handle)).observedTurns, 49);
   assert.equal(runs, 0, "A duplicate notification must not trigger a paid dream early");
   const state = JSON.parse(await readFile(join(h.handle.directory, ".dream-state.json"), "utf8"));
-  assert.equal(state.messages[0].sessionId, "synthetic-session");
+  assert.equal(pendingMemoryScheduleMessages(state)[0]!.sessionId, "synthetic-session");
   const finished = replacement.waitForDream();
   await replacement.event("agent_settled");
   await finished;
