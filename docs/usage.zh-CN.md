@@ -2,7 +2,7 @@
 
 [English](usage.md) | 简体中文
 
-这里说明 pi-memory 的安装、操作、存储和故障排查。快速上手见 [README](../README.zh-CN.md)。
+这里说明 pi-memory 的安装、操作、存储和故障排查。快速上手见 [README](../README-zh-CN.md)。
 
 ## 试用
 
@@ -11,7 +11,7 @@
 在你要工作的项目目录中运行，Pi 会从 GitHub 下载扩展，不用手动克隆仓库：
 
 ```bash
-pi -e git:github.com/ttttmr/pi-memory --pi-memory-no-dream
+pi -e npm:@ttttmr/pi-memory --pi-memory-no-dream
 ```
 
 这只为当前进程加载扩展，不会把它加入 Pi 设置，但会保留本地包缓存。这里先关闭自动后台整理，避免试用时产生额外的整理请求；普通对话和 `/memory` 仍使用你的 Pi 模型与凭证。
@@ -34,10 +34,10 @@ Agent 在普通工作中也可自主记录值得保留的经验，不保证聊�
 
 ## 安装、更新与移除
 
-需要长期启用时，从 GitHub 安装：
+需要长期启用时，从 npm 安装：
 
 ```bash
-pi install git:github.com/ttttmr/pi-memory
+pi install npm:@ttttmr/pi-memory
 ```
 
 安装会把包加入个人 Pi 设置。之后在要工作的项目目录中运行 `pi`，便可在会话内使用 `/memory`。若要保持关闭自动后台整理，用 `pi --pi-memory-no-dream` 启动。
@@ -45,7 +45,7 @@ pi install git:github.com/ttttmr/pi-memory
 更新这个包：
 
 ```bash
-pi update git:github.com/ttttmr/pi-memory
+pi update npm:@ttttmr/pi-memory
 ```
 
 更新后重启 Pi，或在现有会话中运行 `/reload` 加载新代码。
@@ -53,10 +53,10 @@ pi update git:github.com/ttttmr/pi-memory
 移除扩展：
 
 ```bash
-pi remove git:github.com/ttttmr/pi-memory
+pi remove npm:@ttttmr/pi-memory
 ```
 
-移除不会删除记忆文件。不要把 npm 上的同名包当成本项目。
+移除不会删除记忆文件。npm 上不带 scope 的同名 `pi-memory` 并非本项目；请安装 `npm:@ttttmr/pi-memory`（或 `git:github.com/ttttmr/pi-memory`）。
 
 本地开发仍可用 `pi -e /absolute/path/to/pi-memory` 加载仓库副本。
 

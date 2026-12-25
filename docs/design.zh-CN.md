@@ -2,7 +2,7 @@
 
 [English](design.md) | 简体中文
 
-本文从文件和消息的关系出发，说明一次经验怎样被保存、再次使用，以及独立 dreaming 怎样维护这些内容。使用入口见 [README](../README.zh-CN.md)，具体参数见[工具参考](tools.zh-CN.md)，测试方法见[开发指南](development.zh-CN.md)。本页示例均为合成场景，不代表真实模型评测。
+本文从文件和消息的关系出发，说明一次经验怎样被保存、再次使用，以及独立 dreaming 怎样维护这些内容。使用入口见 [README](../README-zh-CN.md)，具体参数见[工具参考](tools.zh-CN.md)，测试方法见[开发指南](development.zh-CN.md)。本页示例均为合成场景，不代表真实模型评测。
 
 ## 先区分持久知识与运行时材料
 

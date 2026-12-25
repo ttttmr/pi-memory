@@ -11,7 +11,7 @@ Requires Pi, Git, and Node.js 22.19 or later. The verified development environme
 Run this from the project you want to work on. Pi downloads the extension from GitHub; no manual clone is needed:
 
 ```bash
-pi -e git:github.com/ttttmr/pi-memory --pi-memory-no-dream
+pi -e npm:@ttttmr/pi-memory --pi-memory-no-dream
 ```
 
 This loads the extension for the current process without adding it to Pi settings. Pi keeps a local package cache. Automatic background maintenance is disabled for this first run to avoid extra maintenance requests. Ordinary conversation and `/memory` still use your Pi model and credentials.
@@ -34,10 +34,10 @@ Agents can also save useful knowledge during ordinary work. Not everything discu
 
 ## Install, update, and remove
 
-For regular use, install from GitHub:
+For regular use, install from npm:
 
 ```bash
-pi install git:github.com/ttttmr/pi-memory
+pi install npm:@ttttmr/pi-memory
 ```
 
 Installation adds the package to your personal Pi settings. Then run `pi` from the project you want to work on and use `/memory` in the session. To keep automatic background maintenance disabled, start with `pi --pi-memory-no-dream`.
@@ -45,7 +45,7 @@ Installation adds the package to your personal Pi settings. Then run `pi` from t
 Update this package:
 
 ```bash
-pi update git:github.com/ttttmr/pi-memory
+pi update npm:@ttttmr/pi-memory
 ```
 
 Restart Pi or run `/reload` in an existing session to load updated code.
@@ -53,10 +53,10 @@ Restart Pi or run `/reload` in an existing session to load updated code.
 Remove the extension:
 
 ```bash
-pi remove git:github.com/ttttmr/pi-memory
+pi remove npm:@ttttmr/pi-memory
 ```
 
-Removal does not delete memory files. Do not assume that a package with the same name on npm is this project.
+Removal does not delete memory files. The unscoped `pi-memory` package on npm is a different project; install `npm:@ttttmr/pi-memory` (or `git:github.com/ttttmr/pi-memory`).
 
 For local development, you can still load a checkout with `pi -e /absolute/path/to/pi-memory`.
 

@@ -1,8 +1,18 @@
 {
-  "name": "pi-memory",
+  "name": "@ttttmr/pi-memory",
   "version": "0.1.0",
   "description": "Autonomous Markdown memory and bounded dreaming for Pi",
   "type": "module",
+  "author": "ttttmr",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ttttmr/pi-memory.git"
+  },
+  "homepage": "https://github.com/ttttmr/pi-memory#readme",
+  "bugs": {
+    "url": "https://github.com/ttttmr/pi-memory/issues"
+  },
   "engines": {
     "node": ">=22.19.0"
   },
@@ -15,11 +25,14 @@
     "src/**/*.ts",
     "!src/**/*.test.ts",
     "README.md",
-    "README.zh-CN.md",
+    "README-zh-CN.md",
     "AGENTS.md",
     "docs/**/*.md",
     "LICENSE"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "pi": {
     "extensions": [
       "./src/memory-extension.ts"
@@ -41,6 +54,5 @@
     "typebox": "1.3.27",
     "@types/node": "^24.0.0",
     "typescript": "^5.9.3"
-  },
-  "license": "MIT"
+  }
 }

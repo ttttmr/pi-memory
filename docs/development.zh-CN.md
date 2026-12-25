@@ -2,7 +2,7 @@
 
 [English](development.md) | 简体中文
 
-本页面向维护者。维护 Agent 先读 [AGENTS.md](../AGENTS.md)，使用入口见 [README](../README.zh-CN.md)，工具参数见[工具参考](tools.zh-CN.md)，存储和请求生命周期见[设计说明](design.zh-CN.md)。
+本页面向维护者。维护 Agent 先读 [AGENTS.md](../AGENTS.md)，使用入口见 [README](../README-zh-CN.md)，工具参数见[工具参考](tools.zh-CN.md)，存储和请求生命周期见[设计说明](design.zh-CN.md)。
 
 ## 环境与命令
 

@@ -17,7 +17,7 @@ Pi 的跨会话 Markdown 记忆扩展。让 Agent 记住有用的知识，在后
 需要 Pi、Git 和 Node.js 22.19 或更新版本。
 
 ```bash
-pi install git:github.com/ttttmr/pi-memory
+pi install npm:@ttttmr/pi-memory
 ```
 
 安装后，在你要工作的项目目录中运行 `pi`。默认后台整理会额外调用模型，可用 `pi --pi-memory-no-dream` 关闭。

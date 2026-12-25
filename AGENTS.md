@@ -104,7 +104,7 @@ npm pack --dry-run
 
 前台 Markdown 工具名是 `memory_search`、`memory_read`、`memory_write`；会话历史工具名是 `memory_history_search`、`memory_history_read`。唯一扩展命令是 `/memory <自然语言>`。非空内容原样交给 Agent 提醒保存，忙时排为 follow-up；不解析子命令、不直接写固定格式笔记、不提前宣称已保存。空命令只显示用法。保留 `--pi-memory-no-recall`、`--pi-memory-no-dream` 和 `--pi-memory-no-history` 启动参数，不加运行时菜单、别名或手动整理命令。改接口时同步实现、schema、提示文本、测试和工具参考。Markdown 读取保持行范围内的 Unicode 码点分页，单页 content 最多 8 KiB；nextCharacter 非 null 时不能前进行号。工具输出保持完整 JSON，并声明 `outputSchema`、以同值 `structuredContent` 返回，让 codemode 脚本拿到对象而非文本，过大的 Markdown 搜索数组用显式包装对象，写入回执不回传正文。README 面向使用者，维护约束放本文件，原理放 design，测试细节放 development，避免每页复制相同规则。
 
-README.md 和 docs/*.md 是完整英文默认版；README.zh-CN.md 和 docs/*.zh-CN.md 是对应的完整简体中文版，不是摘要。更改文档时同步两种语言、顶部语言切换和同语言本地链接；README.zh-CN.md 也须进入分发包。本维护指令只保留一份，不另造重复 AGENTS。
+README.md 和 docs/*.md 是完整英文默认版；README-zh-CN.md 和 docs/*.zh-CN.md 是对应的完整简体中文版，不是摘要。更改文档时同步两种语言、顶部语言切换和同语言本地链接；README-zh-CN.md 也须进入分发包。本维护指令只保留一份，不另造重复 AGENTS。
 
 设计参考 Anthropic 的 [The components of agent memory](https://www.anthropic.com/research/components-of-agent-memory)，不声称实现相同或继承其基准收益。文章对齐 review 若本地留有 `references/components-of-agent-memory/`，先读其中 README，校验快照后阅读完整正文，并实际读取原图，不能以 alt 或文件存在代替视觉审阅。该目录不进入 Git，全新克隆不含它；缺失时查阅原始文章并明确证据及读图限制，不宣称已检查缺失快照。区分可组合的层次、模型与任务特定实验、项目实现选择；对应理解统一维护在 docs/design.md，不把实验实例扩成通用功能要求。该第三方图文快照仅供本地维护研究，不进入 Git 或 npm 包。README 保持简短，只写用途、GitHub 安装、/memory 示例、必要的一句操作提醒和文档入口，不写架构原理，不单设费用或隐私提醒章节。临时试用、更新移除、开关、存储备份、隐私与排障放在 docs/usage.md 及其中文版；记忆组成、生命周期和设计取舍统一放在 docs/design.md。
 

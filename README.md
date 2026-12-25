@@ -1,6 +1,6 @@
 # pi-memory
 
-English | [简体中文](README.zh-CN.md)
+English | [简体中文](README-zh-CN.md)
 
 Cross-session Markdown memory for Pi. Ask the agent to remember useful knowledge and look it up in later sessions.
 
@@ -17,7 +17,7 @@ Cross-session Markdown memory for Pi. Ask the agent to remember useful knowledge
 Requires Pi, Git, and Node.js 22.19 or later.
 
 ```bash
-pi install git:github.com/ttttmr/pi-memory
+pi install npm:@ttttmr/pi-memory
 ```
 
 Then run `pi` from the project you want to work on. Automatic background maintenance makes extra model requests; start with `pi --pi-memory-no-dream` to disable it.
