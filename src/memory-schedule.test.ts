@@ -6,7 +6,8 @@ import test from "node:test";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { createMemoryTestDirectory } from "../test/memory-fixtures.ts";
 import {
-  claimMemoryDream, finishMemoryDream, hasActiveMemoryDream, markProjectDreamLaunch, readMemorySchedule, recordMemoryTurn,
+  claimMemoryDream, finishMemoryDream, hasActiveMemoryDream, markProjectDreamLaunch, pendingMemoryScheduleMessages,
+  readMemorySchedule, readMemoryScheduleSessionIds, recordMemoryTurn, recordMemoryTurns,
 } from "./memory-schedule.ts";
 import {
   createMemoryStoreHandle, listMemoryNotes, readMemoryNote, resolveMemoryProject, writeMemoryNote,
@@ -279,16 +280,17 @@ test("symlinked schedule, identity and directories are refused without touching 
   await assert.rejects(readMemorySchedule(createMemoryStoreHandle(rootAlias, "/project", "project")), /unsafe/);
 });
 
-test("session and metadata byte capacities reject explicitly without eviction or partial state updates", async (ctx) => {
+test("pending schedules scale past 1000 sessions and reject explicitly at the 1 MiB byte bound without discarding pending work", async (ctx) => {
   const handle = createMemoryStoreHandle(await createMemoryTestDirectory(ctx), "/fixture-project", "project");
   await recordFixtureTurns(handle, 1);
-  const full = { version: 2, observedTurns: 1000, processedTurns: 0,
+  const manyPending = { version: 2, observedTurns: 1000, processedTurns: 0,
     messages: Array.from({ length: 1000 }, (_, index) => ({ sessionId: `session-${index}`, entryId: "leaf" })), legacy: null, claim: null };
-  await writeFile(schedulePath(handle), JSON.stringify(full));
-  const before = await readFile(schedulePath(handle), "utf8");
-  await assert.rejects(recordMemoryTurn(handle, { sessionId: "overflow", entryId: "leaf" }), /1000 sessions/);
-  assert.equal(await readFile(schedulePath(handle), "utf8"), before);
-  assert.equal((await recordMemoryTurn(handle, { sessionId: "session-0", entryId: "updated" })).observedTurns, 1001);
+  await writeFile(schedulePath(handle), JSON.stringify(manyPending));
+  const afterOverflow = await recordMemoryTurn(handle, { sessionId: "session-1000", entryId: "leaf" });
+  assert.equal(afterOverflow.observedTurns, 1001);
+  assert.equal(afterOverflow.pendingTurns, 1001);
+  assert.equal((await readMemoryScheduleSessionIds(handle)).size, 1001);
+  assert.equal((await recordMemoryTurn(handle, { sessionId: "session-0", entryId: "updated" })).observedTurns, 1002);
   const large = { version: 2, observedTurns: 150, processedTurns: 0, messages: Array.from({ length: 150 }, (_, index) =>
     ({ sessionId: `session-${index}-${"s".repeat(3400)}`, entryId: "e".repeat(3400) })), legacy: null, claim: null };
   assert.ok(Buffer.byteLength(JSON.stringify(large)) < 1024 * 1024);
@@ -489,11 +491,11 @@ test("a v2 worker retains a readable lease during upgrade and corrupt schedules 
   }
 });
 
-test("observations leave enough space for a standard worker lease at the v3 byte limit", async (ctx) => {
+test("unprocessed observations leave enough space for a standard worker lease at the v3 byte limit, then compact on finish", async (ctx) => {
   const handle = createMemoryStoreHandle(await createMemoryTestDirectory(ctx), "/fixture-project", "project");
   await recordFixtureTurns(handle, 1);
   const file = schedulePath(handle);
-  const state = { version: 3, retryAfter: 0, observedTurns: 260, processedTurns: 210, sessionIds: ["s"],
+  const state = { version: 3, retryAfter: 0, observedTurns: 260, processedTurns: 0, sessionIds: ["s"],
     messages: Array.from({ length: 260 }, (_, i) => [0, String(i) + "x".repeat(4000)]), legacy: null, claim: null };
   const padding = 1024 * 1024 - 257 - Buffer.byteLength(JSON.stringify(state));
   for (let i = 0; i < padding; i += 80) state.messages[i / 80]![1] += "x".repeat(Math.min(80, padding - i));
@@ -507,4 +509,105 @@ test("observations leave enough space for a standard worker lease at the v3 byte
   assert.ok(claim);
   await finishMemoryDream(handle, claim, { success: true });
   assert.equal((await readMemorySchedule(handle)).pendingTurns, 0);
+  assert.ok(Buffer.byteLength(await readFile(file, "utf8")) <= 512 * 1024, "Processed history compacts below byte target after finish");
+});
+
+test("processed schedule history compacts oldest inactive sessions while preserving pending messages, active session dedup, and live leases", async (ctx) => {
+  const handle = createMemoryStoreHandle(await createMemoryTestDirectory(ctx), "/fixture-project", "project");
+  await recordFixtureTurns(handle, 1);
+  const file = schedulePath(handle);
+
+  // Build a v3 schedule at 1000 sessions: session-0 is a long-lived session with an old processed message
+  // AND a pending message; sessions 1..992 are fully processed; sessions 993..999 have pending messages.
+  const sessionIds = Array.from({ length: 1000 }, (_, i) => `session-${i}`);
+  const messages: [number, string, string?][] = [];
+  messages.push([0, "old-long-lived-entry"]);
+  for (let i = 1; i <= 992; i++) messages.push([i, `done-${i}`]);
+  const processedTurns = messages.length;
+  messages.push([0, "pending-long-lived", "/synthetic/long-lived.jsonl"]);
+  for (let i = 993; i < 1000; i++) messages.push([i, `pending-${i}`, `/synthetic/s-${i}.jsonl`]);
+
+  const fullV3 = {
+    version: 3, retryAfter: 0, observedTurns: messages.length, processedTurns,
+    sessionIds, messages, legacy: null, claim: null,
+  };
+  await writeFile(file, JSON.stringify(fullV3));
+
+  // Recording a 1001st session compacts oldest fully processed sessions down to 500 while keeping v3 schema
+  // and preserving every pending message plus the long-lived session's early deduplication ID.
+  const snap = await recordMemoryTurn(handle, { sessionId: "session-1000", entryId: "new-entry", sessionFile: "/synthetic/s-1000.jsonl" });
+  assert.equal(snap.pendingTurns, 9);
+  const persisted = JSON.parse(await readFile(file, "utf8"));
+  assert.equal(persisted.version, 3);
+  assert.equal(persisted.sessionIds.length, 500);
+  assert.equal(persisted.messages.length, persisted.observedTurns);
+  const pending = pendingMemoryScheduleMessages(persisted);
+  assert.equal(pending.length, 9);
+  assert.deepEqual(pending[0], { sessionId: "session-0", entryId: "pending-long-lived", sessionFile: "/synthetic/long-lived.jsonl" });
+  assert.deepEqual(pending.at(-1), { sessionId: "session-1000", entryId: "new-entry", sessionFile: "/synthetic/s-1000.jsonl" });
+
+  // Oldest fully processed session was evicted; recent processed sessions and session-0 remain known.
+  const knownIds = await readMemoryScheduleSessionIds(handle);
+  assert.equal(knownIds.has("session-1"), false);
+  assert.equal(knownIds.has("session-992"), true);
+  assert.equal(knownIds.has("session-0"), true);
+  // Early deduplication ID of the still-active long-lived session was NOT evicted.
+  assert.equal((await recordMemoryTurn(handle, { sessionId: "session-0", entryId: "old-long-lived-entry" })).pendingTurns, 9);
+
+  // Active lease must block compaction until finish, even past 800 sessions.
+  const leaseSessionIds = Array.from({ length: 850 }, (_, i) => `lease-s-${i}`);
+  const leaseMessages: [number, string][] = leaseSessionIds.map((_, i) => [i, `m-${i}`]);
+  await writeFile(file, JSON.stringify({
+    version: 3, retryAfter: 0, observedTurns: 850, processedTurns: 800,
+    sessionIds: leaseSessionIds, messages: leaseMessages, legacy: null, claim: null,
+  }));
+  const claim = await claimMemoryDream(handle, { ownerId: "worker" });
+  assert.ok(claim);
+  assert.equal(claim.sessions.length, 50);
+  // Claim compacted before capturing generation, bringing sessions to 500; now push 350 new sessions during the live lease.
+  for (let i = 0; i < 350; i++) {
+    await recordMemoryTurn(handle, { sessionId: `during-lease-${i}`, entryId: "e" });
+  }
+  const duringLease = JSON.parse(await readFile(file, "utf8"));
+  assert.equal(duringLease.sessionIds.length, 850, "Live lease prevents compaction from shifting generation indices");
+  assert.equal(duringLease.claim.generation, claim.generation);
+  await finishMemoryDream(handle, claim, { success: true });
+  const afterFinish = JSON.parse(await readFile(file, "utf8"));
+  assert.equal(afterFinish.sessionIds.length, 500, "Compaction runs after the lease is acknowledged");
+  assert.equal(afterFinish.observedTurns - afterFinish.processedTurns, 350, "All messages received during the lease remain pending");
+});
+
+test("processed history compacts by byte budget for single-session bloat and recordMemoryTurns folds past 1000 sessions", async (ctx) => {
+  const handle = createMemoryStoreHandle(await createMemoryTestDirectory(ctx), "/fixture-project", "project");
+  await recordFixtureTurns(handle, 1);
+  const file = schedulePath(handle);
+
+  // Single active session with 210 huge processed entries (> 800 KiB) plus 2 pending entries.
+  const messages: [number, string, string?][] = [
+    ...Array.from({ length: 210 }, (_, i): [number, string] => [0, `p-${i}-` + "x".repeat(4000)]),
+    [0, "pending-1", "/synthetic/p.jsonl"],
+    [0, "pending-2", "/synthetic/p.jsonl"],
+  ];
+  await writeFile(file, JSON.stringify({
+    version: 3, retryAfter: 0, observedTurns: messages.length, processedTurns: 210,
+    sessionIds: ["solo"], messages, legacy: null, claim: null,
+  }));
+  const snap = await recordMemoryTurn(handle, { sessionId: "solo", entryId: "pending-3", sessionFile: "/synthetic/p.jsonl" });
+  assert.equal(snap.pendingTurns, 3);
+  const compactedRaw = await readFile(file, "utf8");
+  assert.ok(Buffer.byteLength(compactedRaw) <= 512 * 1024, "Single-session processed entries slice down under 512 KiB");
+  const pending = pendingMemoryScheduleMessages(JSON.parse(compactedRaw));
+  assert.deepEqual(pending.map((m) => m.entryId), ["pending-1", "pending-2", "pending-3"]);
+
+  // recordMemoryTurns folds >1000 sessions cleanly and stops gracefully at the 1 MiB byte bound.
+  const foldHandle = createMemoryStoreHandle(await createMemoryTestDirectory(ctx), "/fixture-fold", "project");
+  const batch = Array.from({ length: 1050 }, (_, i) => ({ sessionId: `fold-${i}`, entryId: "leaf" }));
+  assert.equal(await recordMemoryTurns(foldHandle, batch), 1050);
+  assert.equal((await readMemorySchedule(foldHandle)).pendingTurns, 1050);
+  assert.equal((await readMemoryScheduleSessionIds(foldHandle)).size, 1050);
+
+  const hugeTurns = Array.from({ length: 300 }, (_, i) => ({ sessionId: `huge-${i}-${"s".repeat(2000)}`, entryId: `e-${i}-${"e".repeat(2000)}` }));
+  const added = await recordMemoryTurns(foldHandle, hugeTurns);
+  assert.ok(added > 0 && added < hugeTurns.length, "Batch fold stops cleanly at the 1 MiB byte limit without throwing");
+  assert.ok(Buffer.byteLength(await readFile(schedulePath(foldHandle), "utf8")) <= 1024 * 1024 - 256);
 });

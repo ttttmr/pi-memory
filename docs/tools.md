@@ -104,7 +104,7 @@ Create, fully rewrite, or archive Markdown, maintained autonomously by the Agent
 | `content` | For `upsert` | Complete new content, not a diff patch; omit or use `""` for `archive` |
 | `expectedHash` | Yes | `null` for creation; the complete current file's SHA-256 for modification or archiving |
 
-Ordinary notes are limited to 64 KiB each; `MEMORY.md` to 8 KiB and 200 lines. Active Markdown in each scope is limited to 500 files and 8 MiB total. Old content is saved before rewriting or archiving, with at most 1000 history snapshots. When full, writes requiring a new snapshot are rejected; old evidence is not deleted automatically.
+Ordinary notes are limited to 64 KiB each; `MEMORY.md` to 8 KiB and 200 lines. Active Markdown in each scope is limited to 500 files and 8 MiB total. Old content is saved before rewriting or archiving, keeping a rolling cap of 1000 history snapshots per scope. Once full, older redundant revisions are pruned first (preserving archived notes' sole snapshots last) after the new snapshot is written.
 
 ### Create
 

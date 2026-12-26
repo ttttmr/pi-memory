@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { createMemoryTestDirectory, memoryTestContent } from "../test/memory-fixtures.ts";
@@ -198,16 +198,108 @@ test("500-file and 8 MiB library capacity refuse new writes without altering exi
   assert.equal(await readFile(join(sizeHandle.directory, "first.md"), "utf8"), full);
 });
 
-test("history capacity never silently deletes snapshots or unlinks the active note", async (ctx) => {
+async function countFilesRecursive(directory: string): Promise<number> {
+  let count = 0;
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const full = join(directory, entry.name);
+    if (entry.isDirectory()) count += await countFilesRecursive(full);
+    else count++;
+  }
+  return count;
+}
+
+test("rolling history cap evicts oldest redundant revisions first, then active sole snapshots, protecting archived notes last", async (ctx) => {
   const handle = createMemoryStoreHandle(await createMemoryTestDirectory(ctx), "/project", "project");
+  const baseMs = 1_700_000_000_000;
+  const setMtime = (filePath: string, offsetMs: number) => {
+    const stamp = new Date(baseMs + offsetMs);
+    return utimes(filePath, stamp, stamp);
+  };
+
+  // Scenario A: 1000 snapshots with an old archived sole snapshot (tier 3), an old active sole snapshot (tier 2),
+  // and 998 redundant revisions of hot.md (tier 1). Updating hot.md must evict its oldest redundant revision.
+  const archived = await createFixtureNote(handle, "archived.md", "archived v1");
+  await archiveMemoryNote(handle, archived.path, archived.hash);
+  const archivedHistoryDir = join(handle.directory, ".history", "archived.md");
+  const [archivedSnap] = await readdir(archivedHistoryDir);
+  await setMtime(join(archivedHistoryDir, archivedSnap!), 1_000);
+
+  const kept = await createFixtureNote(handle, "kept.md", "kept v1");
+  await writeMemoryNote(handle, { path: kept.path, content: "kept v2", expectedHash: kept.hash });
+  const keptHistoryDir = join(handle.directory, ".history", "kept.md");
+  const [keptSnap] = await readdir(keptHistoryDir);
+  await setMtime(join(keptHistoryDir, keptSnap!), 2_000);
+
+  const hot = await createFixtureNote(handle, "hot.md", "hot current");
+  const hotHistoryDir = join(handle.directory, ".history", "hot.md");
+  await mkdir(hotHistoryDir, { recursive: true });
+  await Promise.all(Array.from({ length: 998 }, async (_, index) => {
+    const snapPath = join(hotHistoryDir, `snap-${String(index).padStart(4, "0")}.md`);
+    await writeFile(snapPath, `hot v${index}`);
+    await setMtime(snapPath, 10_000 + index * 100);
+  }));
+  assert.equal(await countFilesRecursive(join(handle.directory, ".history")), 1000);
+
+  const hotUpdated = await writeMemoryNote(handle, { path: hot.path, content: "hot next", expectedHash: hot.hash });
+  assert.equal(hotUpdated.content, "hot next");
+  assert.equal(await countFilesRecursive(join(handle.directory, ".history")), 1000);
+  assert.equal((await readdir(archivedHistoryDir)).length, 1, "Archived sole snapshot is preserved");
+  assert.equal((await readdir(keptHistoryDir)).length, 1, "Active sole snapshot is preserved while redundant revisions exist");
+  const remainingHot = await readdir(hotHistoryDir);
+  assert.equal(remainingHot.length, 998);
+  assert.equal(remainingHot.includes("snap-0000.md"), false, "Oldest redundant revision is evicted first");
+  assert.equal(remainingHot.includes("snap-0001.md"), true);
+
+  // Scenario B: No redundant revisions left (1000 distinct groups: 1 old archived tier-3, 1 newer active tier-2,
+  // 998 newer archived tier-3). Archiving a new note must evict the active tier-2 sole snapshot and clean its empty dir;
+  // a second archive (now all tier-3) finally evicts the oldest archived snapshot.
+  const tierHandle = createMemoryStoreHandle(await createMemoryTestDirectory(ctx), "/project-tiers", "project");
+  const oldArchived = await createFixtureNote(tierHandle, "oldest-archived.md", "gone");
+  await archiveMemoryNote(tierHandle, oldArchived.path, oldArchived.hash);
+  const oldArchivedDir = join(tierHandle.directory, ".history", "oldest-archived.md");
+  const [oldArchivedSnap] = await readdir(oldArchivedDir);
+  await setMtime(join(oldArchivedDir, oldArchivedSnap!), 1_000);
+
+  const activeOld = await createFixtureNote(tierHandle, "active-old.md", "v1");
+  await writeMemoryNote(tierHandle, { path: activeOld.path, content: "v2", expectedHash: activeOld.hash });
+  const activeOldDir = join(tierHandle.directory, ".history", "active-old.md");
+  const [activeOldSnap] = await readdir(activeOldDir);
+  await setMtime(join(activeOldDir, activeOldSnap!), 2_000);
+
+  await Promise.all(Array.from({ length: 998 }, async (_, index) => {
+    const dir = join(tierHandle.directory, ".history", `archived-${index}.md`);
+    await mkdir(dir, { recursive: true });
+    const snapPath = join(dir, "sole.md");
+    await writeFile(snapPath, `old ${index}`);
+    await setMtime(snapPath, 50_000 + index * 100);
+  }));
+  assert.equal(await countFilesRecursive(join(tierHandle.directory, ".history")), 1000);
+
+  const trigger1 = await createFixtureNote(tierHandle, "trigger-1.md", "t1");
+  await archiveMemoryNote(tierHandle, trigger1.path, trigger1.hash);
+  assert.equal(await countFilesRecursive(join(tierHandle.directory, ".history")), 1000);
+  await assert.rejects(stat(activeOldDir), { code: "ENOENT" }, "Active sole snapshot evicted before older archived snapshot and empty dir removed");
+  assert.equal((await readdir(oldArchivedDir)).length, 1, "Older archived sole snapshot survives tier-2 eviction");
+
+  const trigger2 = await createFixtureNote(tierHandle, "trigger-2.md", "t2");
+  await archiveMemoryNote(tierHandle, trigger2.path, trigger2.hash);
+  assert.equal(await countFilesRecursive(join(tierHandle.directory, ".history")), 1000);
+  await assert.rejects(stat(oldArchivedDir), { code: "ENOENT" }, "Oldest archived snapshot evicted once only tier-3 remains");
+});
+
+test("history symlink fails closed before writing or pruning snapshots", async (ctx) => {
+  const root = await createMemoryTestDirectory(ctx);
+  const handle = createMemoryStoreHandle(root, "/project-symlink", "project");
   const note = await createFixtureNote(handle);
+  const outside = join(root, "outside.md");
+  await writeFile(outside, "outside");
   const history = join(handle.directory, ".history");
   await mkdir(history);
-  await Promise.all(Array.from({ length: 1000 }, (_, index) => writeFile(join(history, `old-${index}.md`), "old fixture")));
-  await assert.rejects(writeMemoryNote(handle, { ...note, content: "updated", expectedHash: note.hash }), /history capacity/);
-  await assert.rejects(archiveMemoryNote(handle, note.path, note.hash), /history capacity/);
-  assert.equal((await readdir(history)).length, 1000);
+  await symlink(outside, join(history, "escape.md"));
+  await assert.rejects(writeMemoryNote(handle, { ...note, content: "updated", expectedHash: note.hash }), /symbolic link/);
+  await assert.rejects(archiveMemoryNote(handle, note.path, note.hash), /symbolic link/);
   assert.deepEqual(await readMemoryNote(handle, note.path), note);
+  assert.equal(await readFile(outside, "utf8"), "outside");
 });
 
 test("pre-aborted writes preserve content and leave no lock or temporary file", async (ctx) => {

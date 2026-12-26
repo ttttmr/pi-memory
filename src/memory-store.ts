@@ -39,7 +39,8 @@ const MAX_ACTIVE_FILES = 500;
 const MAX_HISTORY_FILES = 1000;
 const IDENTITY_FILE = ".identity.json";
 const SCHEDULE_FILE = ".dream-state.json";
-const MAX_SCHEDULE_BYTES = 1024 * 1024;
+export const MAX_MEMORY_SCHEDULE_BYTES = 1024 * 1024;
+const MAX_SCHEDULE_BYTES = MAX_MEMORY_SCHEDULE_BYTES;
 const MERGE_STATE_FILE = ".merge-state.json";
 const MAX_MERGE_STATE_BYTES = 1024 * 1024;
 const MERGED_LEGACY_DIR = ".merged-legacy";
@@ -824,25 +825,132 @@ async function listMemoryDocuments(directory: string): Promise<MemoryDocument[]>
   return documents.sort((first, second) => first.path < second.path ? -1 : first.path > second.path ? 1 : 0);
 }
 
+interface HistorySnapshotEntry {
+  relative: string;
+  groupDir: string;
+  fullPath: string;
+}
+
 async function snapshotMemoryDocument(directory: string, document: MemoryDocument, signal?: AbortSignal): Promise<void> {
   await ensureMemoryDirectories(directory, ".history");
-  let count = 0;
-  async function countHistory(relative: string): Promise<void> {
+  const existing: HistorySnapshotEntry[] = [];
+  async function collectHistory(relative: string): Promise<void> {
     for (const entry of await readdir(join(directory, relative), { withFileTypes: true })) {
       if (entry.isSymbolicLink()) throw new Error("Memory history contains a symbolic link");
-      if (entry.isDirectory()) { await checkMemoryDirectories(directory, `${relative}/${entry.name}`); await countHistory(`${relative}/${entry.name}`); }
-      else {
-        count++;
-        if (count >= MAX_HISTORY_FILES) throw new Error("Memory history capacity reached (1000 snapshots); export history before explicitly removing snapshots");
+      const entryRelative = `${relative}/${entry.name}`;
+      if (entry.isDirectory()) {
+        await checkMemoryDirectories(directory, entryRelative);
+        await collectHistory(entryRelative);
+      } else {
+        existing.push({ relative: entryRelative, groupDir: relative, fullPath: join(directory, entryRelative) });
       }
     }
   }
-  await countHistory(".history");
+  await collectHistory(".history");
   // Mirror the full original path as a directory, so long filenames remain valid
   // and every snapshot retains its source path without modifying its Markdown bytes.
   const relative = join(".history", document.path);
   await ensureMemoryDirectories(directory, relative);
   await atomicMemoryWrite(join(directory, relative, `${randomUUID()}.md`), document.content, signal);
+  if (existing.length + 1 > MAX_HISTORY_FILES) {
+    await pruneExcessHistorySnapshots(directory, existing, `.history/${document.path}`);
+  }
+}
+
+/**
+ * Enforce the rolling history snapshot cap after the new snapshot is durable.
+ * Evicts oldest redundant revisions from multi-snapshot paths first, then sole snapshots of still-active
+ * notes, preserving the sole snapshot of archived (unlinked) notes last.
+ */
+async function pruneExcessHistorySnapshots(
+  directory: string,
+  existing: HistorySnapshotEntry[],
+  currentGroupDir: string,
+): Promise<void> {
+  const groups = new Map<string, (HistorySnapshotEntry & { mtimeMs: number })[]>();
+  let liveCount = 0;
+  for (const entry of existing) {
+    let info;
+    try { info = await lstat(entry.fullPath); }
+    catch (error) {
+      if (hasMemoryErrorCode(error, "ENOENT")) continue;
+      throw error;
+    }
+    if (info.isSymbolicLink()) throw new Error("Memory history contains a symbolic link");
+    liveCount++;
+    const list = groups.get(entry.groupDir) ?? [];
+    list.push({ ...entry, mtimeMs: info.mtimeMs });
+    groups.set(entry.groupDir, list);
+  }
+  const excess = liveCount + 1 - MAX_HISTORY_FILES;
+  if (excess <= 0) return;
+  const candidates: (HistorySnapshotEntry & { mtimeMs: number; tier: number })[] = [];
+  for (const [groupDir, entries] of groups) {
+    entries.sort((first, second) => first.mtimeMs - second.mtimeMs ||
+      (first.relative < second.relative ? -1 : first.relative > second.relative ? 1 : 0));
+    if (groupDir === currentGroupDir) {
+      // The snapshot just written is the newest for this path, so all prior snapshots are redundant revisions.
+      for (const entry of entries) candidates.push({ ...entry, tier: 1 });
+      continue;
+    }
+    for (let index = 0; index < entries.length - 1; index++) {
+      candidates.push({ ...entries[index]!, tier: 1 });
+    }
+    const newest = entries[entries.length - 1]!;
+    const activeTier = await isActiveHistoryGroup(directory, groupDir) ? 2 : 3;
+    candidates.push({ ...newest, tier: activeTier });
+  }
+  candidates.sort((first, second) => first.tier - second.tier || first.mtimeMs - second.mtimeMs ||
+    (first.relative < second.relative ? -1 : first.relative > second.relative ? 1 : 0));
+  const historyRoot = join(directory, ".history");
+  const touchedDirs = new Set<string>();
+  for (const target of candidates.slice(0, excess)) {
+    try {
+      await unlink(target.fullPath);
+      touchedDirs.add(dirname(target.fullPath));
+    } catch (error) {
+      if (!hasMemoryErrorCode(error, "ENOENT")) throw error;
+    }
+  }
+  // Remove empty subdirectories inside .history from deepest to shallowest, never removing .history itself.
+  const dirsToCheck = new Set<string>();
+  for (const dir of touchedDirs) {
+    let cursor = dir;
+    while (cursor.startsWith(`${historyRoot}/`) && cursor !== historyRoot) {
+      dirsToCheck.add(cursor);
+      cursor = dirname(cursor);
+    }
+  }
+  const sortedDirs = [...dirsToCheck].sort((first, second) => second.length - first.length);
+  const removedDirs = new Set<string>();
+  for (const dir of sortedDirs) {
+    try {
+      await rmdir(dir);
+      removedDirs.add(dir);
+      touchedDirs.add(dirname(dir));
+    } catch (error) {
+      if (!hasMemoryErrorCode(error, "ENOTEMPTY") && !hasMemoryErrorCode(error, "EEXIST") && !hasMemoryErrorCode(error, "ENOENT")) {
+        throw error;
+      }
+    }
+  }
+  for (const dir of touchedDirs) {
+    if (removedDirs.has(dir)) continue;
+    try { await syncMemoryDirectory(dir); }
+    catch (error) { if (!hasMemoryErrorCode(error, "ENOENT")) throw error; }
+  }
+}
+
+async function isActiveHistoryGroup(directory: string, groupDir: string): Promise<boolean> {
+  if (!groupDir.startsWith(".history/")) return true;
+  const notePath = groupDir.slice(".history/".length);
+  try {
+    const info = await lstat(join(directory, notePath));
+    return info.isFile();
+  } catch (error) {
+    if (hasMemoryErrorCode(error, "ENOENT") || hasMemoryErrorCode(error, "ENOTDIR")) return false;
+    throw error;
+  }
 }
 
 async function atomicMemoryWrite(path: string, content: string, signal?: AbortSignal): Promise<void> {

@@ -1,16 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import {
-  mutateMemoryScheduleData, readMemoryScheduleData, type MemoryStoreHandle,
+  MAX_MEMORY_SCHEDULE_BYTES, mutateMemoryScheduleData, readMemoryScheduleData, type MemoryStoreHandle,
 } from "./memory-store.ts";
 
 const DREAM_USER_MESSAGE_THRESHOLD = 50;
 // Cover the thirty-minute worker timeout plus setup and cleanup.
 const DREAM_LEASE_MILLISECONDS = 1_830_000;
-const MAX_SCHEDULE_SESSIONS = 1000;
 // Includes a UUID owner, token, generation, expiry and the launch backoff timestamp.
 const DREAM_LEASE_RESERVE_BYTES = 256;
 const DREAM_RETRY_MS = 10 * 60 * 1000;
+// Compact only fully processed history while no lease is active, keeping v3 files bounded and
+// preserving recent deduplication IDs and deleted-worktree session discovery.
+const SCHEDULE_COMPACT_SESSION_TRIGGER = 800;
+const SCHEDULE_COMPACT_SESSION_TARGET = 500;
+const SCHEDULE_COMPACT_BYTES_TRIGGER = 768 * 1024;
+const SCHEDULE_COMPACT_BYTES_TARGET = 512 * 1024;
 
 /** Project-wide counters count actual user messages, not completed assistant turns. */
 export interface MemoryScheduleSnapshot {
@@ -62,23 +67,24 @@ export async function recordMemoryTurn(
   if (!isSessionReference(turn, ["entryId"]) || !isScheduleIdentifier(turn.entryId)) {
     throw new Error("Memory schedule user message requires valid sessionId and entryId strings (at most 4096 characters) and optional sessionFile");
   }
-  return mutateMemorySchedule(handle, (state) => {
+  return mutateMemorySchedule(handle, (state, context) => {
+    let added = false;
     if (!state.messages.some((message) => message.sessionId === turn.sessionId && message.entryId === turn.entryId)) {
-      const sessions = new Set(state.messages.map((message) => message.sessionId));
-      if (!sessions.has(turn.sessionId) && sessions.size >= MAX_SCHEDULE_SESSIONS) {
-        throw new Error("Memory schedule session capacity reached (1000 sessions); no user message records were discarded");
-      }
       if (!Number.isSafeInteger(state.observedTurns + 1)) throw new Error("Memory schedule user message counter capacity reached");
       state.messages.push({ ...turn });
       state.observedTurns++;
+      added = true;
+      context.reserveLeaseSpace();
     }
+    if (state.claim === null) compactProcessedMemorySchedule(state, added ? DREAM_LEASE_RESERVE_BYTES : 0);
     return scheduleSnapshot(state);
   }, signal);
 }
 
 /**
  * Batch-fold multiple validated user messages in a single lock/write cycle (used when archiving
- * legacy stores). Stops cleanly at session/counter capacity without discarding earlier messages.
+ * legacy stores). Compacts processed history when safe and stops cleanly at byte/counter capacity
+ * without discarding pending messages.
  */
 export async function recordMemoryTurns(
   handle: MemoryStoreHandle,
@@ -87,22 +93,57 @@ export async function recordMemoryTurns(
 ): Promise<number> {
   requireProjectSchedule(handle);
   if (!turns.length) return 0;
-  return mutateMemorySchedule(handle, (state) => {
+  return mutateMemorySchedule(handle, (state, context) => {
     const seen = new Set(state.messages.map((message) => JSON.stringify([message.sessionId, message.entryId])));
-    const sessions = new Set(state.messages.map((message) => message.sessionId));
-    let added = 0;
+    const candidates: (MemoryDreamSession & { entryId: string })[] = [];
     for (const turn of turns) {
       if (!isSessionReference(turn, ["entryId"]) || !isScheduleIdentifier(turn.entryId)) continue;
       const key = JSON.stringify([turn.sessionId, turn.entryId]);
       if (seen.has(key)) continue;
-      if (!sessions.has(turn.sessionId) && sessions.size >= MAX_SCHEDULE_SESSIONS) break;
-      if (!Number.isSafeInteger(state.observedTurns + 1)) break;
-      state.messages.push({ ...turn });
-      state.observedTurns++;
+      if (!Number.isSafeInteger(state.observedTurns + candidates.length + 1)) break;
       seen.add(key);
-      sessions.add(turn.sessionId);
-      added++;
+      candidates.push({ ...turn });
     }
+    if (!candidates.length) return 0;
+    if (state.claim === null) compactProcessedMemorySchedule(state, DREAM_LEASE_RESERVE_BYTES);
+    const hardLimit = MAX_MEMORY_SCHEDULE_BYTES - DREAM_LEASE_RESERVE_BYTES;
+    const baseMessages = state.messages;
+    const baseObserved = state.observedTurns;
+    const tryAppend = (count: number): MemoryScheduleState => {
+      const next: MemoryScheduleState = {
+        ...state,
+        observedTurns: baseObserved + count,
+        messages: [...baseMessages, ...candidates.slice(0, count)],
+      };
+      if (next.claim === null) compactProcessedMemorySchedule(next, DREAM_LEASE_RESERVE_BYTES);
+      return next;
+    };
+    let chosen = tryAppend(candidates.length);
+    let added = candidates.length;
+    if (encodedScheduleBytes(chosen) > hardLimit) {
+      let low = 1;
+      let high = candidates.length - 1;
+      let bestCount = 0;
+      let bestState = state;
+      while (low <= high) {
+        const mid = Math.floor((low + high) / 2);
+        const probe = tryAppend(mid);
+        if (encodedScheduleBytes(probe) <= hardLimit) {
+          bestCount = mid;
+          bestState = probe;
+          low = mid + 1;
+        } else {
+          high = mid - 1;
+        }
+      }
+      if (bestCount === 0) return 0;
+      chosen = bestState;
+      added = bestCount;
+    }
+    state.observedTurns = chosen.observedTurns;
+    state.processedTurns = chosen.processedTurns;
+    state.messages = chosen.messages;
+    context.reserveLeaseSpace();
     return added;
   }, signal);
 }
@@ -170,6 +211,8 @@ export async function claimMemoryDream(
     if ((state.claim && state.claim.expiresAt > now) || (state.legacy?.claim && state.legacy.claim.expiresAt > now)) return null;
     if (await context.hasActiveMerge()) return null;
     if (!scheduleSnapshot(state).due) return null;
+    state.claim = null;
+    compactProcessedMemorySchedule(state, 0);
     const claim: MemoryDreamClaim = {
       ownerId: options.ownerId, token: randomUUID(), generation: state.observedTurns,
       expiresAt: now + DREAM_LEASE_MILLISECONDS, sessions: dreamBatchSessions(state, state.observedTurns),
@@ -205,6 +248,7 @@ export async function finishMemoryDream(
       state.retryAfter = Date.now() + DREAM_RETRY_MS;
     }
     state.claim = null;
+    compactProcessedMemorySchedule(state, 0);
   }, signal);
 }
 
@@ -224,26 +268,146 @@ function scheduleSnapshot(state: MemoryScheduleState): MemoryScheduleSnapshot {
 
 function mutateMemorySchedule<T>(
   handle: MemoryStoreHandle,
-  mutation: (state: MemoryScheduleState, context: { hasActiveMerge: () => Promise<boolean> }) => Promise<T> | T,
+  mutation: (
+    state: MemoryScheduleState,
+    context: { hasActiveMerge: () => Promise<boolean>; reserveLeaseSpace: () => void },
+  ) => Promise<T> | T,
   signal?: AbortSignal,
 ): Promise<T> {
   return withFileMutationQueue(handle.path, () => mutateMemoryScheduleData(handle, async (data, context) => {
     const state = parseMemorySchedule(data);
     // A running v2 worker must still be able to read and acknowledge its lease after a frontend upgrade.
     const oldClaim = data && typeof data === "object" && "version" in data && data.version === 2 ? state.claim : null;
-    const observed = state.observedTurns;
-    const result = await mutation(state, context);
+    let reserveLease = false;
+    const result = await mutation(state, {
+      ...context,
+      reserveLeaseSpace: () => { reserveLease = true; },
+    });
     if (oldClaim && oldClaim === state.claim && oldClaim.expiresAt > Date.now()) {
       const { retryAfter, ...v2 } = state;
       return { data: { version: 2, ...v2 }, result };
     }
-    const reserveBytes = state.observedTurns > observed ? DREAM_LEASE_RESERVE_BYTES : 0;
+    const reserveBytes = reserveLease ? DREAM_LEASE_RESERVE_BYTES : 0;
     return { data: encodeMemorySchedule(state), result, reserveBytes };
   }, signal));
 }
 
 function emptyMemorySchedule(): MemoryScheduleState {
   return { retryAfter: 0, observedTurns: 0, processedTurns: 0, messages: [], legacy: null, claim: null };
+}
+
+function encodedScheduleBytes(state: MemoryScheduleState): number {
+  return Buffer.byteLength(JSON.stringify(encodeMemorySchedule(state)) + "\n");
+}
+
+function applyProcessedSessionEviction(
+  state: MemoryScheduleState,
+  removedSessions: ReadonlySet<string>,
+): MemoryScheduleState {
+  if (!removedSessions.size || state.processedTurns === 0) return state;
+  const kept: MemoryScheduleState["messages"] = [];
+  let removed = 0;
+  for (let index = 0; index < state.messages.length; index++) {
+    const message = state.messages[index]!;
+    if (index < state.processedTurns && removedSessions.has(message.sessionId)) {
+      removed++;
+      continue;
+    }
+    kept.push(message);
+  }
+  if (!removed) return state;
+  return {
+    ...state,
+    observedTurns: state.observedTurns - removed,
+    processedTurns: state.processedTurns - removed,
+    messages: kept,
+  };
+}
+
+function applyProcessedMessageSlice(state: MemoryScheduleState, dropCount: number): MemoryScheduleState {
+  const drop = Math.min(dropCount, state.processedTurns);
+  if (drop <= 0) return state;
+  return {
+    ...state,
+    observedTurns: state.observedTurns - drop,
+    processedTurns: state.processedTurns - drop,
+    messages: state.messages.slice(drop),
+  };
+}
+
+/**
+ * Prune oldest fully processed history when no lease is active, keeping v3 storage bounded without
+ * discarding any unprocessed user messages. Shifts observedTurns and processedTurns equally so
+ * pendingTurns, due status, and the v3 schema invariant (messages.length === observedTurns) hold.
+ */
+function compactProcessedMemorySchedule(state: MemoryScheduleState, reserveBytes: number): void {
+  if (state.claim !== null || state.processedTurns === 0) return;
+
+  const lastIndexBySession = new Map<string, number>();
+  const pendingSessions = new Set<string>();
+  for (let index = 0; index < state.messages.length; index++) {
+    const sessionId = state.messages[index]!.sessionId;
+    lastIndexBySession.set(sessionId, index);
+    if (index >= state.processedTurns) pendingSessions.add(sessionId);
+  }
+
+  const evictableSessions = [...lastIndexBySession.entries()]
+    .filter(([sessionId]) => !pendingSessions.has(sessionId))
+    .sort((first, second) => first[1] - second[1])
+    .map(([sessionId]) => sessionId);
+
+  let working: MemoryScheduleState = state;
+  let evictedSessionCount = 0;
+  if (lastIndexBySession.size > SCHEDULE_COMPACT_SESSION_TRIGGER && evictableSessions.length > 0) {
+    const need = Math.min(lastIndexBySession.size - SCHEDULE_COMPACT_SESSION_TARGET, evictableSessions.length);
+    working = applyProcessedSessionEviction(working, new Set(evictableSessions.slice(0, need)));
+    evictedSessionCount = need;
+  }
+
+  const hardLimit = MAX_MEMORY_SCHEDULE_BYTES - reserveBytes;
+  const triggerBytes = Math.min(SCHEDULE_COMPACT_BYTES_TRIGGER, hardLimit);
+  if (encodedScheduleBytes(working) > triggerBytes) {
+    const targetBytes = Math.min(SCHEDULE_COMPACT_BYTES_TARGET, hardLimit);
+    const remainingEvictable = evictableSessions.slice(evictedSessionCount);
+    if (remainingEvictable.length > 0) {
+      let low = 1;
+      let high = remainingEvictable.length;
+      let best = remainingEvictable.length;
+      while (low <= high) {
+        const mid = Math.floor((low + high) / 2);
+        const probe = applyProcessedSessionEviction(working, new Set(remainingEvictable.slice(0, mid)));
+        if (encodedScheduleBytes(probe) <= targetBytes) {
+          best = mid;
+          high = mid - 1;
+        } else {
+          low = mid + 1;
+        }
+      }
+      working = applyProcessedSessionEviction(working, new Set(remainingEvictable.slice(0, best)));
+    }
+    if (working.processedTurns > 0 && encodedScheduleBytes(working) > targetBytes) {
+      let low = 1;
+      let high = working.processedTurns;
+      let best = working.processedTurns;
+      while (low <= high) {
+        const mid = Math.floor((low + high) / 2);
+        const probe = applyProcessedMessageSlice(working, mid);
+        if (encodedScheduleBytes(probe) <= targetBytes) {
+          best = mid;
+          high = mid - 1;
+        } else {
+          low = mid + 1;
+        }
+      }
+      working = applyProcessedMessageSlice(working, best);
+    }
+  }
+
+  if (working !== state) {
+    state.observedTurns = working.observedTurns;
+    state.processedTurns = working.processedTurns;
+    state.messages = working.messages;
+  }
 }
 
 // Keep one path on the last message of each session in a batch, matching dreamBatchSessions.
@@ -290,9 +454,10 @@ function parseMemorySchedule(data: unknown): MemoryScheduleState {
     processedTurns: data.processedTurns, legacy: data.legacy };
   let sessionIds: string[] | undefined;
   if (compact) {
-    if (!Array.isArray(data.sessionIds) || data.sessionIds.length > MAX_SCHEDULE_SESSIONS ||
-        !data.sessionIds.every(isScheduleIdentifier) || new Set(data.sessionIds).size !== data.sessionIds.length ||
-        !isScheduleCounter(data.retryAfter)) throw new Error("Memory schedule session table or retry time is corrupt");
+    if (!Array.isArray(data.sessionIds) || !data.sessionIds.every(isScheduleIdentifier) ||
+        new Set(data.sessionIds).size !== data.sessionIds.length || !isScheduleCounter(data.retryAfter)) {
+      throw new Error("Memory schedule session table or retry time is corrupt");
+    }
     sessionIds = data.sessionIds;
     state.retryAfter = data.retryAfter;
   }
@@ -317,7 +482,7 @@ function parseMemorySchedule(data: unknown): MemoryScheduleState {
     seen.set(message.sessionId, entries);
     state.messages.push(message);
   }
-  if (seen.size > MAX_SCHEDULE_SESSIONS || (sessionIds && seen.size !== sessionIds.length)) {
+  if (sessionIds && seen.size !== sessionIds.length) {
     throw new Error("Memory schedule session count is invalid");
   }
   if (data.claim !== null) {
@@ -337,7 +502,7 @@ function isLegacySchedule(data: unknown): data is LegacyScheduleState {
   if (!hasScheduleKeys(data, ["observedTurns", "processedTurns", "sessions", "claim"]) ||
       !isScheduleCounter(data.observedTurns) || !isScheduleCounter(data.processedTurns) ||
       data.processedTurns > data.observedTurns || !Array.isArray(data.sessions) ||
-      data.sessions.length > MAX_SCHEDULE_SESSIONS || data.sessions.length > data.observedTurns ||
+      data.sessions.length > data.observedTurns ||
       (data.observedTurns > 0 && data.sessions.length === 0) ||
       (data.claim !== null && (!isDreamLease(data.claim) || data.claim.generation > data.observedTurns || data.claim.generation < data.processedTurns))) return false;
   const seen = new Set<string>();
@@ -382,7 +547,7 @@ function validClaimFields(value: Record<string, unknown>): boolean {
 
 function isMemoryDreamClaim(value: unknown): value is MemoryDreamClaim {
   if (!hasScheduleKeys(value, ["ownerId", "token", "generation", "expiresAt", "sessions"]) || !validClaimFields(value) ||
-      !Array.isArray(value.sessions) || value.sessions.length > MAX_SCHEDULE_SESSIONS * 2) return false;
+      !Array.isArray(value.sessions)) return false;
   const seen = new Set<string>();
   for (const session of value.sessions) {
     if (!isSessionReference(session) || seen.has(session.sessionId)) return false;
